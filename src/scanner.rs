@@ -14,6 +14,7 @@ use wait_timeout::ChildExt;
 #[serde(deny_unknown_fields)]
 pub struct Scanner {
     worker: Option<PathBuf>,
+    git_worker: Option<PathBuf>,
     gitleaks: Option<PathBuf>,
 }
 fn invoke(path: &Path, args: &[&str], data: Vec<u8>, timeout: u64) -> Result<(i32, Vec<u8>), ()> {
@@ -74,7 +75,7 @@ struct Hit {
     end: usize,
 }
 
-fn from_worker(bytes: &[u8], text: &str) -> Result<Vec<Finding>, ()> {
+fn from_worker(bytes: &[u8], text: &str, model_only: bool) -> Result<Vec<Finding>, ()> {
     let b: Batch = serde_json::from_slice(bytes).map_err(|_| ())?;
     if b.version != 1
         || b.status != "complete"
@@ -128,6 +129,9 @@ fn from_worker(bytes: &[u8], text: &str) -> Result<Vec<Finding>, ()> {
             | "DOCUMENT_ID" => continue,
             _ => return Err(()),
         };
+        if model_only && h.source != "model" {
+            continue;
+        }
         out.push(Finding {
             category,
             start: h.start,
@@ -148,6 +152,34 @@ impl Scanner {
             _ => Err(()),
         }
     }
+    pub fn model(&self, text: &str) -> Result<Vec<Finding>, ()> {
+        if text.len() > 512 * 1024 || text.contains('\0') {
+            return Err(());
+        }
+        let default =
+            PathBuf::from(std::env::var_os("HOME").ok_or(())?).join(".local/bin/privacy-filter");
+        Self::worker_scan(self.worker.as_ref().unwrap_or(&default), text, false, true)
+    }
+
+    fn worker_scan(
+        path: &Path,
+        text: &str,
+        git: bool,
+        model_only: bool,
+    ) -> Result<Vec<Finding>, ()> {
+        let request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
+        let (code, b) = invoke(
+            path,
+            &[],
+            request.to_string().into_bytes(),
+            if git { 170 } else { 6 },
+        )?;
+        if code != 0 {
+            return Err(());
+        }
+        from_worker(&b, text, model_only)
+    }
+
     pub fn scan(&self, text: &str, git: bool) -> Result<Vec<Finding>, ()> {
         if text.len() > 512 * 1024 || text.contains('\0') {
             return Err(());
@@ -156,18 +188,13 @@ impl Scanner {
         if text.is_empty() {
             return Ok(hits);
         }
-        if let Some(path) = &self.worker {
-            let request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
-            let (code, b) = invoke(
-                path,
-                &[],
-                request.to_string().into_bytes(),
-                if git { 170 } else { 6 },
-            )?;
-            if code != 0 {
-                return Err(());
-            }
-            hits.extend(from_worker(&b, text)?);
+        let worker = if git {
+            self.git_worker.as_ref().or(self.worker.as_ref())
+        } else {
+            self.worker.as_ref()
+        };
+        if let Some(path) = worker {
+            hits.extend(Self::worker_scan(path, text, git, false)?);
         }
         if git && let Some(path) = &self.gitleaks {
             match invoke(
@@ -195,6 +222,6 @@ impl Scanner {
 #[test]
 fn rejects_partial_or_invalid_offsets() {
     for bad in [br#"{"version":1,"status":"partial"}"#.as_slice(),br#"{"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000","items":[{"status":"complete","id":"1","findings":[{"category":"SECRET","rule_id":"x","source":"model","start":1,"end":2}]}]}"#]{
- assert!(from_worker(bad,"🔑").is_err());
+ assert!(from_worker(bad,"🔑",false).is_err());
  }
 }

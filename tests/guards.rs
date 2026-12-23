@@ -105,7 +105,7 @@ fn init_preserves_config_and_checks_index() {
     let doc: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
     let handlers = doc["hooks"]["PreToolUse"].as_array().unwrap();
     assert_eq!(handlers.len(), 2);
-    assert_eq!(handlers[1]["hooks"][0]["command"], "echo unrelated");
+    assert_eq!(handlers[0]["hooks"][0]["command"], "echo unrelated");
     let status: Value = serde_json::from_slice(&run(d, &["status"], "").stdout).unwrap();
     assert!(
         status
@@ -180,4 +180,85 @@ fn symlink_refused() {
     std::os::unix::fs::symlink(d, d.join(".claude")).unwrap();
     assert!(!run(d, &["init", "claude"], "").status.success());
     assert!(!d.join("settings.local.json").exists());
+}
+
+#[test]
+fn chain_push_without_consuming_the_previous_hooks_input() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    assert!(git(d, &["init", "-q"]).status.success());
+    let path = d.join(".git/hooks/pre-push");
+    fs::write(&path,"#!/bin/sh\nset -eu\ntest \"$1\" = origin && test \"$2\" = dest || exit 4\ncat > received\nexit 23\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    for _ in 0..2 {
+        assert!(run(d, &["init", "git"], "").status.success())
+    }
+    let invoke = |input: &str| {
+        let mut c = Command::new(&path)
+            .current_dir(d)
+            .env("HOME", d)
+            .args(["origin", "dest"])
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        c.wait().unwrap().code()
+    };
+    assert_ne!(invoke("broken\n"), Some(0));
+    assert!(!d.join("received").exists());
+    for data in [
+        "".to_owned(),
+        format!(
+            "(delete) {} refs/heads/x {}\n",
+            "0".repeat(40),
+            "1".repeat(40)
+        )
+        .repeat(2),
+    ] {
+        assert_eq!(invoke(&data), Some(23));
+        assert_eq!(fs::read_to_string(d.join("received")).unwrap(), data);
+    }
+}
+#[test]
+fn git_worker_is_scoped() {
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    let config = d.join(".config/ai-privacy-guard");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "git_worker='/missing/worker'").unwrap();
+    assert!(run(d, &["scan"], "plain").status.success());
+    assert!(git(d, &["init", "-q"]).status.success());
+    std::fs::write(d.join("sample"), "plain").unwrap();
+    assert!(git(d, &["add", "sample"]).status.success());
+    assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(2));
+}
+
+#[test]
+fn separate_rules_from_classifier_predictions() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let input = "token=example";
+    let args = ["scan", "--detector", "model"];
+    assert_eq!(run(dir, &args, input).status.code(), Some(2));
+    fs::create_dir_all(dir.join(".local/bin")).unwrap();
+    let path = dir.join(".local/bin/privacy-filter");
+    for (source, code) in [("rule", 0), ("model", 1), ("unknown", 2)] {
+        let reply = json!({"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000","items":[{"status":"complete","id":"1","findings":[{"category":"SECRET","rule_id":"test","source":source,"start":6,"end":13}]}]});
+        fs::write(
+            &path,
+            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{reply}'\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(run(dir, &args, input).status.code(), Some(code));
+        assert_eq!(
+            run(dir, &["scan", "--detector", "rules"], input)
+                .status
+                .code(),
+            Some(1)
+        );
+    }
 }

@@ -1,3 +1,4 @@
+import { locationSchema } from "./exposure.ts";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { states, kinds } from "./guard.ts";
@@ -11,11 +12,15 @@ export const hostContract = defineRpcContract({
 });
 const issue = z.object({
   seq: z.number(),
+  suppressed: z.boolean().optional(),
+  location: locationSchema.optional(),
   kind: z.union([kinds, z.literal("incomplete")]),
 });
 export type Issue = z.infer<typeof issue>;
 const report = z.object({
   issues: z.array(issue),
+  fallbacks: z.number().optional(),
+  dispatchFallback: z.boolean().optional(),
   cursor: z.number(),
   incomplete: z.boolean(),
 });
@@ -23,6 +28,15 @@ export type Report = z.infer<typeof report>;
 const thread = z.object({ id: z.string().min(1).max(128) });
 export const rpc = defineRpcContract({
   report: { input: thread, output: report },
+  suppress: {
+    input: thread
+      .extend({
+        keys: z.array(z.string().max(2048)).min(1).max(200),
+        hidden: z.boolean(),
+      })
+      .strict(),
+    output: z.boolean(),
+  },
   rescan: { input: thread, output: z.boolean() },
   counts: {
     input: z.object({ ids: z.array(z.string()) }),

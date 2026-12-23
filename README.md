@@ -68,8 +68,10 @@ that check. A hook event envelope can contain up to 4 MiB.
 `init` registers Git hooks at the effective local hooks path and merges
 entries in `.codex/hooks.json` and `.claude/settings.local.json`. Git setup
 requires the repository root. The CLI can prepend a check to an executable
-`#!/bin/sh` pre-commit. It leaves unfamiliar hooks, existing pre-push scripts
-and external hooks directories alone. A conflict can leave other hooks
+`#!/bin/sh` pre-commit or pre-push. Both push checks receive the same Git
+ref records. The existing push script runs in a subshell after the guard
+passes. The CLI leaves unfamiliar hooks and external hooks directories
+alone. A conflict can leave other hooks
 installed. Check each status and review tracked hook files before committing.
 
 Use `git diff --cached --raw --no-abbrev` locally to match a reported blob
@@ -108,17 +110,69 @@ bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.1.0
    all projects on this BB server. Checks start off to avoid locking users
    out before the executable is installed.
 
-Automatic mode rejects unscannable attachments and checks message text
-before dispatch with a 1.2 second budget. BB's explicit **Send now** on a
+The development plugin checks message text before dispatch with a 1.2 second
+budget. Attachments pass through unchecked, including attachment-only sends.
+Review files and images yourself before attaching them. A credential in the
+caption or a failed text inspection still stops dispatch. The v0.1.0 release
+blocks non-text blocks. BB's explicit **Send now** on a
 queued message can skip dispatch hooks. Edited re-sends and compaction also
 have coverage limits. A server-side hook cannot keep text off the BB server.
 Use a trusted local server. **BB Secrets** can write credentials privately.
 The guard checks visible data and does not reopen a destination file.
 
 The audit checks recorded turn starts, completed items, errors and turn diffs.
-It stores a cursor, categories and event sequence numbers for up to 200
-recent flags per thread. An incomplete flag means the event could not be
-inspected. The plugin cannot determine exactly what a provider saw.
+It stores a cursor and up to 200 recent matches per thread with categories,
+event identifiers, source labels and positions. Lines refer to individual
+text fields within the recorded event. Open **Details** for a possible field
+name and **Reveal for 10s** to see a single match. This reads the original
+event in your BB session. Values stay out of plugin storage and RPC.
+Re-scan older reports once for locations. A missing event or a match spanning
+fields may prevent display. An incomplete flag means inspection failed.
+The plugin cannot determine exactly what a provider saw.
+
+#### Detector settings in the development plugin
+
+Open AI Privacy Guard settings in BB. **Before sending** and **Recorded
+events** have independent policies and model failure settings. They apply
+server-wide. Git, agent hooks and mail keep their own configuration.
+
+| Policy | What counts as a finding |
+|---|---|
+| CLI defaults | The configured `privacy-guard scan`, including any required worker |
+| Rules only | Built-in rules |
+| Model only | Local classifier predictions for credentials |
+| Model + strong rules | All model detections plus private key headers, provider tokens, authorization headers and URL credentials |
+| Rules → model | Run the model on rule hits and keep overlapping matches |
+| Model → rules | Start with the model and require rule confirmation |
+| Rules + model | Accept a finding from either detector |
+| Off | Skip automatic inspection at this boundary |
+
+Both confirmation modes keep strong rules by default. Turn off **Keep strong
+rule matches** to require agreement even for those patterns. A classifier
+miss can let real credentials pass. Use the same CLI build as the plugin.
+`scan --detector rules` isolates the built-in rules. `scan --detector model`
+uses the configured `worker` or `~/.local/bin/privacy-filter` with the context
+profile. Only model predictions count. Repeated worker rules do not serve
+as independent confirmation.
+
+Model failure defaults to stopping dispatch or marking inspection incomplete.
+**Use rules if the model fails** accepts rules-only coverage and shows degraded
+coverage in Review. Required rule failures still stop the check. The model
+budget before sending is two seconds. A slow check can delay other sends.
+Background model checks share capacity with Git and mail.
+
+To override a false positive, choose **Not a secret · send once** beside
+the send button. This allows the current interactive submission through
+this BB plugin only. Other hooks and queued retries still check independently.
+The plugin matches the exact text of a recorded user field for two minutes
+in memory. A restart, a split message or rewritten text can require manual
+dismissal. No credential allowlist is kept.
+
+In **Privacy → Review**, choose **Not a secret** for one finding or **Dismiss
+all** for the current list. Hidden findings stay in **Suppressed** without
+alerts or counts. **Restore** reverses the decision. Up to 1,000 dismissal
+keys per thread survive rescans of the same findings. New locations or
+changed categories are reviewed independently.
 
 ## Optional detectors
 
@@ -131,7 +185,9 @@ gitleaks = "/absolute/path/to/gitleaks"
 ```
 
 The [Docker worker](docs/worker.md) adds local CPU classification to both
-Git and context checks. [Gitleaks](https://github.com/gitleaks/gitleaks)
+Git and context checks. Use `git_worker` in place of `worker` to keep model
+checks exclusive to Git and run built-in rules on interactive input. If
+both are set, Git uses `git_worker`. [Gitleaks](https://github.com/gitleaks/gitleaks)
 adds a second Git check via stdin, tested with 8.30.1. Configured detectors
 must succeed. No input is sent to a cloud model. A slow worker can exceed
 interactive deadlines. Start with synthetic input and expect false positives,

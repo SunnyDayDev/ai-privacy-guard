@@ -1,6 +1,24 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { rpc, hostContract, type Report } from "./contract.ts";
-import { dispatch, eventText, inspect } from "./guard.ts";
+import { inspectText, rejection } from "./guard.ts";
+import { eventView, locate, issueKey } from "./exposure.ts";
+
+import { fallbacks, modes } from "./policy.ts";
+import { Receipts } from "./review.ts";
+
+function choice(
+  label: string,
+  options: Record<string, string>,
+  initial: string,
+) {
+  return {
+    type: "select" as const,
+    label,
+    options: Object.keys(options),
+    experimental_optionLabels: options,
+    default: initial,
+  };
+}
 
 export default function plugin(bb: BbPluginApi) {
   const settings = bb.settings.define({
@@ -8,6 +26,21 @@ export default function plugin(bb: BbPluginApi) {
       type: "boolean",
       label: "Check outgoing text and audit new events on this BB server",
       default: false,
+    },
+    dispatchMode: choice("Before sending", modes, "configured"),
+    dispatchFallback: choice(
+      "Before sending · model failure",
+      fallbacks,
+      "stop",
+    ),
+    auditMode: choice("Recorded events", modes, "configured"),
+    auditFallback: choice("Recorded events · model failure", fallbacks, "stop"),
+    keepStrong: {
+      type: "boolean",
+      label: "Keep strong rule matches in confirmation modes",
+      description:
+        "Private key markers, provider tokens, authorization headers and URL credentials still require explicit review.",
+      default: true,
     },
   });
   const host = bb.hosts.experimental_client({ contract: hostContract });
@@ -18,23 +51,94 @@ export default function plugin(bb: BbPluginApi) {
       issues: [],
       incomplete: false,
     };
-  bb.experimental_hooks.on("message.dispatch", async ({ input }) => {
-    if (!(await settings.get()).enabled) return { action: "proceed" };
-    return dispatch(
-      input.text,
-      input.blocks.some((b) => b.type !== "text"),
-    );
-  });
+  const receipts = new Receipts();
+  const fallbackThreads = new Set<string>();
+  const hidden = async (id: string) =>
+    new Set((await kv.get<string[]>("hidden:" + id)) ?? []);
+  let writes = Promise.resolve();
+  function mark(id: string, keys: string[], hide: boolean) {
+    const op = writes.then(async () => {
+      const set = await hidden(id);
+      for (const k of keys)
+        if (hide) set.add(k);
+        else set.delete(k);
+      await kv.set("hidden:" + id, [...set].slice(-1000));
+    });
+    writes = op.catch(() => {});
+    return op;
+  }
+  async function reportFor(id: string): Promise<Report> {
+    const [report, set] = await Promise.all([read(id), hidden(id)]);
+    return {
+      ...report,
+      dispatchFallback: fallbackThreads.has(id),
+      issues: report.issues.map((i) =>
+        set.has(issueKey(i)) ? { ...i, suppressed: true } : i,
+      ),
+    };
+  }
+  bb.experimental_hooks.on(
+    "message.dispatch",
+    async ({
+      input,
+      thread,
+      initiator,
+      experimental_submission: stamp,
+      queuedMessages,
+    }) => {
+      const config = await settings.get();
+      const text = input.text;
+      if (!config.enabled || !text.length) return { action: "proceed" };
+      try {
+        const decision = await inspectText(
+          text,
+          config.dispatchMode,
+          config.dispatchFallback,
+          config.keepStrong,
+          true,
+        );
+        if (decision.fallback !== fallbackThreads.has(thread.id)) {
+          if (decision.fallback) fallbackThreads.add(thread.id);
+          else fallbackThreads.delete(thread.id);
+          bb.realtime.publish("reports", { id: thread.id });
+        }
+        const userOverride =
+          initiator === "user" &&
+          !queuedMessages.length &&
+          stamp?.pluginId === "ai-privacy-guard" &&
+          stamp.data === "not-secret-once";
+        if (userOverride) {
+          const [latest] = await bb.sdk.threads.events.list({
+            threadId: thread.id,
+            order: "desc",
+            limit: 1,
+          });
+          receipts.remember(thread.id, latest?.seq ?? 0, text);
+        } else if (decision.hits.length)
+          return rejection(text, decision.hits[0], decision.fallback);
+        return { action: "proceed" };
+      } catch {
+        return {
+          action: "reject",
+          message:
+            "Privacy Guard could not complete inspection. Check the local detectors or message size.",
+        };
+      }
+    },
+  );
 
   let disposed = false;
   const active = new Set<string>(),
-    pending = new Set<string>();
+    pending = new Set<string>(),
+    rescans = new Set<string>();
   bb.onDispose(() => {
     disposed = true;
     pending.clear();
+    rescans.clear();
   });
   async function audit(id: string, reset = false) {
     if (active.has(id)) {
+      if (reset) rescans.add(id);
       pending.add(id);
       return false;
     }
@@ -44,6 +148,11 @@ export default function plugin(bb: BbPluginApi) {
       report = reset ? report : await read(id);
       do {
         pending.delete(id);
+        if (rescans.delete(id)) {
+          report = { cursor: 0, issues: [], incomplete: true };
+          reset = true;
+        }
+        const config = await settings.get();
         const events = await bb.sdk.threads.events.list({
           threadId: id,
           types: [
@@ -59,10 +168,34 @@ export default function plugin(bb: BbPluginApi) {
         for (const row of events) {
           if (disposed) return false;
           try {
-            const text = eventText(row.data);
-            if (text.length)
-              for (const kind of await inspect(text, 8000))
-                report.issues.push({ kind, seq: row.seq });
+            const view = eventView(row);
+            if (view.text.length) {
+              const decision = await inspectText(
+                view.text,
+                config.auditMode,
+                config.auditFallback,
+                config.keepStrong,
+              );
+              if (decision.fallback)
+                report.fallbacks = (report.fallbacks ?? 0) + 1;
+              const approved = receipts.match(id, row.seq, row.type, view);
+              const muted: string[] = [];
+              for (const hit of decision.hits) {
+                const issue = {
+                  kind: hit.category,
+                  seq: row.seq,
+                  location: locate(view, hit),
+                };
+                report.issues.push(issue);
+                if (
+                  approved &&
+                  hit.start >= approved.start &&
+                  hit.end <= approved.end
+                )
+                  muted.push(issueKey(issue));
+              }
+              if (muted.length) await mark(id, muted, true);
+            }
           } catch {
             report.issues.push({ kind: "incomplete", seq: row.seq });
           }
@@ -87,7 +220,8 @@ export default function plugin(bb: BbPluginApi) {
     }
   }
   bb.events.on("experimental_thread.events", async ({ thread }) => {
-    if ((await settings.get()).enabled) await audit(thread.id);
+    const config = await settings.get();
+    if (config.enabled && config.auditMode !== "off") await audit(thread.id);
   });
   async function environments() {
     const rows = [];
@@ -99,16 +233,26 @@ export default function plugin(bb: BbPluginApi) {
     return rows.filter((e) => e.path && e.status === "ready");
   }
   bb.rpc.register(rpc, {
-    report: ({ id }) => read(id),
-    rescan: ({ id }) => {
+    report: ({ id }) => reportFor(id),
+    async suppress({ id, keys, hidden: hide }) {
+      const available = new Set((await read(id)).issues.map(issueKey));
+      if (!keys.every((k) => available.has(k)))
+        throw new Error("Report changed");
+      await mark(id, keys, hide);
+      bb.realtime.publish("reports", { id });
+      return true;
+    },
+    rescan: async ({ id }) => {
+      if ((await settings.get()).auditMode === "off") return false;
       void audit(id, true).catch(() => {});
       return true;
     },
     async counts({ ids }) {
       const result: Record<string, number> = {};
       for (const id of ids) {
-        const r = await read(id);
-        if (r.issues.length || r.incomplete) result[id] = r.issues.length || 1;
+        const r = await reportFor(id);
+        const count = r.issues.filter((i) => !i.suppressed).length;
+        if (count || r.incomplete) result[id] = count || 1;
       }
       return result;
     },

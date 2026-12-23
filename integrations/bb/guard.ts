@@ -1,3 +1,4 @@
+import { evaluate, type Detector } from "./policy.ts";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -72,9 +73,13 @@ export function execute(
     child.stdin?.end(input);
   });
 }
-export async function inspect(text: string, timeout: number, exe = binary) {
+export type Finding = z.infer<typeof reply>["findings"][number];
+async function inspect(text: string, detector: Detector, interactive: boolean) {
+  const args =
+    detector === "configured" ? ["scan"] : ["scan", "--detector", detector];
+  const timeout = interactive ? (detector === "model" ? 2000 : 1200) : 8000;
   if (Buffer.byteLength(text) > 524288) throw new Error("Limit");
-  const { code, body } = await execute(["scan"], text, homedir(), timeout, exe);
+  const { code, body } = await execute(args, text, homedir(), timeout);
   const r = reply.parse(body);
   const bytes = Buffer.from(text);
   if (
@@ -89,54 +94,35 @@ export async function inspect(text: string, timeout: number, exe = binary) {
     code !== (r.findings.length ? 1 : 0)
   )
     throw new Error("Invalid response");
-  return [...new Set(r.findings.map((h) => h.category))];
-}
-export async function dispatch(
-  text: string,
-  attachments: boolean,
-  exe = binary,
-) {
-  if (attachments)
-    return {
-      action: "reject" as const,
-      message:
-        "Privacy Guard cannot inspect attachments. Remove the attachment to send.",
-    };
-  try {
-    const hits = await inspect(text, 1200, exe);
-    return hits.length
-      ? {
-          action: "reject" as const,
-          message:
-            "Privacy Guard blocked a possible " +
-            hits[0] +
-            ". Remove the value or use BB Secrets.",
-        }
-      : { action: "proceed" as const };
-  } catch {
-    return {
-      action: "reject" as const,
-      message:
-        "Privacy Guard could not inspect this message. Check the local CLI or reduce message size.",
-    };
-  }
+  return r.findings;
 }
 
-// Include visible text, arguments and results, never fetch a referenced file.
-export function eventText(data: unknown) {
-  const lines: string[] = [];
-  function visit(value: unknown) {
-    if (typeof value === "string") lines.push(value);
-    else if (Array.isArray(value)) value.forEach(visit);
-    else if (value && typeof value === "object")
-      for (const [k, v] of Object.entries(value)) {
-        if (/^(id|threadId|turnId|requestId|itemId|base64|imageData)$/i.test(k))
-          continue;
-        if (/(password|token|key|secret)$/i.test(k) && typeof v === "string")
-          lines.push(k + "=" + v);
-        else visit(v);
-      }
-  }
-  visit(data);
-  return lines.join("\n");
+export function inspectText(
+  text: string,
+  mode: string,
+  fallback: string,
+  keepStrong: boolean,
+  interactive = false,
+) {
+  return evaluate(mode, fallback, keepStrong, (detector) =>
+    inspect(text, detector, interactive),
+  );
+}
+
+export function rejection(text: string, hit: Finding, degraded: boolean) {
+  const line = Buffer.from(text)
+    .subarray(0, hit.start)
+    .toString()
+    .split("\n").length;
+  return {
+    action: "reject" as const,
+    message:
+      "Privacy Guard · " +
+      hit.category +
+      " · line " +
+      line +
+      ". " +
+      (degraded ? "Model unavailable. Rules applied. " : "") +
+      "Remove the value, use BB Secrets or choose “Not a secret” in the send menu.",
+  };
 }

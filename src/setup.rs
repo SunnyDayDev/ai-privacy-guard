@@ -95,7 +95,8 @@ fn agent(host: &str, write: bool) -> Result<bool, ()> {
         }
         let suffix = format!(" hook {host} {event}");
         groups.retain(|g|!matches!(g["hooks"].as_array(),Some(list) if list.len()==1 && list[0]["command"].as_str().is_some_and(|s|s.ends_with(&suffix) && s.contains("privacy-guard'"))));
-        groups.insert(0, group);
+        // Codex tracks trust by position within each event.
+        groups.push(group);
         changed = true;
     }
     if changed && write {
@@ -124,27 +125,41 @@ fn git_hook(name: &str, stage: &str, write: bool) -> Result<bool, ()> {
     }
     let path = dir.join(name);
     let old = read(&path)?;
-    let managed = format!(
-        "# AI Privacy Guard v1\n{} git {stage} || exit $?\n",
-        binary()?
-    );
+    let exe = binary()?;
+    let managed = format!("# AI Privacy Guard v1\n{exe} git {stage} || exit $?\n");
     let executable = fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
     let body = old.strip_prefix("#!/bin/sh\n").unwrap_or("");
     if executable && body.starts_with(&managed) {
+        return Ok(true);
+    }
+    // Both checks need stdin. Git sends text records, never NUL bytes.
+    // A sentinel keeps command substitution from stripping final newlines.
+    let chain = format!(
+        r#"# AI Privacy Guard v1 (shared stdin)
+apg_refs=$(cat && printf '.') || exit 1
+apg_refs=${{apg_refs%.}}
+printf '%s' "$apg_refs" | {exe} git push || exit $?
+printf '%s' "$apg_refs" | (
+unset apg_refs
+"#
+    );
+    if stage == "push" && executable && body.starts_with(&chain) && body.ends_with("\n)\n") {
         return Ok(true);
     }
     if !write {
         return Ok(false);
     }
     if !old.is_empty()
-        && (!old.starts_with("#!/bin/sh\n")
-            || !executable
-            || stage == "push"
-            || old.contains("# AI Privacy Guard"))
+        && (!old.starts_with("#!/bin/sh\n") || !executable || old.contains("# AI Privacy Guard"))
     {
         return Err(());
     }
-    replace(&path, &old, &format!("#!/bin/sh\n{managed}{body}"), true)?;
+    let new = if stage == "push" && !body.is_empty() {
+        format!("#!/bin/sh\n{chain}{body}\n)\n")
+    } else {
+        format!("#!/bin/sh\n{managed}{body}")
+    };
+    replace(&path, &old, &new, true)?;
     Ok(true)
 }
 
