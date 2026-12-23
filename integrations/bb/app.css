@@ -68,3 +68,31 @@
   border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
   border-radius: 10px;
 }
+.apg .finding {
+  margin: 12px 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.apg .finding .line button,
+.apg .match button {
+  padding: 2px 7px;
+  font-size: 12px;
+}
+.apg .match code {
+  opacity: 1;
+  user-select: text;
+}
+.apg .match .value {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+  max-height: 7em;
+  overflow: auto;
+  padding: 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.apg .finding .dismiss {
+  font-size: 12px;
+  padding: 2px 7px;
+  margin-top: 5px;
+}

@@ -3,10 +3,13 @@ import {
   definePluginApp,
   experimental_useAppPanel,
   useBbNavigate,
+  useSdk,
   useRpc,
   useRealtime,
   useSettings,
 } from "@get-bb/plugin-sdk/app";
+import { modes } from "./policy.ts";
+import { issueKey, matchInEvent, type Location } from "./exposure.ts";
 import type { rpc, Report } from "./contract.ts";
 import type { ExperimentalThreadRowMetadataDataInput } from "@get-bb/plugin-sdk";
 import "./app.css";
@@ -32,11 +35,12 @@ function useReport(threadId: string) {
 function Alert({ threadId }: { threadId: string }) {
   const report = useReport(threadId),
     panel = experimental_useAppPanel();
-  if (!report || (!report.issues.length && !report.incomplete)) return null;
+  const count = report?.issues.filter((i) => !i.suppressed).length ?? 0;
+  if (!report || (!count && !report.incomplete)) return null;
   return (
     <div className="apg">
       <button className="alert" onClick={() => panel.openTab({ tab })}>
-        ⚠ Privacy · {report.issues.length} flags{" "}
+        ⚠ Privacy · {count} flags{" "}
         {report.incomplete ? " · scan incomplete" : ""} →
       </button>
     </div>
@@ -143,6 +147,93 @@ function Projects() {
     </section>
   );
 }
+function Details({
+  threadId,
+  seq,
+  location,
+}: {
+  threadId: string;
+  seq: number;
+  location: Location;
+}) {
+  const sdk = useSdk();
+  const [detail, setDetail] = useState<{ name?: string; value?: string }>();
+  const [error, setError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const attempt = React.useRef(0);
+  const hide = useCallback(() => {
+    attempt.current++;
+    setBusy(false);
+    setDetail((old) => old && { name: old.name });
+  }, []);
+  useEffect(() => {
+    if (!busy && !detail?.value) return;
+    const timer = setTimeout(hide, 10000);
+    window.addEventListener("blur", hide);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("blur", hide);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [hide, busy, detail?.value]);
+  async function load(reveal: boolean) {
+    const current = ++attempt.current;
+    setBusy(true);
+    setError(false);
+    try {
+      const [row] = await sdk.threads.events.list({
+        threadId,
+        afterSeq: seq - 1,
+        limit: 1,
+      });
+      if (current !== attempt.current) return;
+      if (row?.threadId !== threadId || row.seq !== seq) throw new Error();
+      const match = matchInEvent(row, location);
+      if (!match) throw new Error();
+      setDetail({ name: match.name, value: reveal ? match.value : undefined });
+    } catch {
+      if (current === attempt.current) setError(true);
+    } finally {
+      if (current === attempt.current) setBusy(false);
+    }
+  }
+  return (
+    <>
+      <div className="line">
+        <small>
+          {location.source} · line {location.line}
+        </small>
+        {!detail && (
+          <button disabled={busy} onClick={() => load(false)}>
+            Details
+          </button>
+        )}
+      </div>
+      {detail && (
+        <div className="match">
+          <code>{detail.name || "Unnamed match"}</code>
+          {detail.value && (
+            <code dir="auto" className="value">
+              {detail.value}
+            </code>
+          )}
+          {detail.value ? (
+            <button onClick={hide}>Hide</button>
+          ) : (
+            <button disabled={busy} onClick={() => load(true)}>
+              Reveal for 10s
+            </button>
+          )}
+        </div>
+      )}
+      {error && (
+        <small role="alert">Match unavailable. Open the original event.</small>
+      )}
+    </>
+  );
+}
+
 function Panel({ threadId }: { threadId: string }) {
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
@@ -151,6 +242,16 @@ function Panel({ threadId }: { threadId: string }) {
   const [projects, show] = useState(false),
     [notice, setNotice] = useState("");
   useRealtime("reports", () => setNotice(""));
+  const [suppressed, toggle] = useState(false);
+  const active = report?.issues.filter((i) => !i.suppressed) ?? [];
+  const hidden = report?.issues.filter((i) => i.suppressed) ?? [];
+  const modeName = (key: string) =>
+    modes[String(values?.[key] ?? "configured")];
+  const change = (keys: string[], hidden: boolean) => {
+    client
+      .call("suppress", { id: threadId, keys, hidden })
+      .catch(() => setNotice("Report changed. Try again."));
+  };
   return (
     <div className="apg">
       <div className="buttons">
@@ -167,15 +268,36 @@ function Panel({ threadId }: { threadId: string }) {
         <section>
           <h3>Possible exposures</h3>
           <p>
-            {values?.enabled
-              ? "Text checks enabled"
-              : "Automatic checks off · enable in plugin settings"}
+            {values?.enabled ? (
+              <>
+                Send · {modeName("dispatchMode")}
+                <br />
+                Audit · {modeName("auditMode")}
+                <br />
+                Attachments sent unchecked
+              </>
+            ) : (
+              "Automatic checks off · enable in plugin settings"
+            )}
           </p>
+          {(report?.dispatchFallback || !!report?.fallbacks) && (
+            <p role="status">
+              Model unavailable · rules used{" "}
+              {report.dispatchFallback ? "on last submission " : ""}
+              {report.fallbacks
+                ? "on " + report.fallbacks + " recorded events"
+                : ""}
+            </p>
+          )}
           <button
+            disabled={values?.auditMode === "off"}
             onClick={() => {
               setNotice("Review requested…");
               client
                 .call("rescan", { id: threadId })
+                .then((ok) => {
+                  if (!ok) setNotice("Enable recorded event checks first");
+                })
                 .catch(() => setNotice("Request failed"));
             }}
           >
@@ -191,22 +313,67 @@ function Panel({ threadId }: { threadId: string }) {
                     ? "Checked through event " + report.cursor
                     : "No events checked yet")}
           </p>
-          {report?.issues
+          <div className="buttons">
+            <button aria-pressed={!suppressed} onClick={() => toggle(false)}>
+              Active ({active.length})
+            </button>
+            <button aria-pressed={suppressed} onClick={() => toggle(true)}>
+              Suppressed ({hidden.length})
+            </button>
+            {!suppressed && active.length > 1 && (
+              <button onClick={() => change(active.map(issueKey), true)}>
+                Dismiss all
+              </button>
+            )}
+          </div>
+          {(suppressed ? hidden : active)
             .slice()
             .reverse()
-            .map(({ seq, kind }, i) => (
-              <button
-                className="issue"
-                key={seq + ":" + i}
-                onClick={() => navigate.toThread(threadId, { messageSeq: seq })}
+            .map(({ seq, kind, location }) => (
+              <div
+                className="finding"
+                key={[
+                  threadId,
+                  seq,
+                  kind,
+                  location?.eventId,
+                  location?.start,
+                  location?.end,
+                ].join(":")}
               >
-                <b>
-                  {kind === "incomplete"
-                    ? "Inspection failed"
-                    : kind.replaceAll("_", " ")}
-                </b>
-                <span>#{seq} ↗</span>
-              </button>
+                <button
+                  className="issue"
+                  onClick={() =>
+                    navigate.toThread(threadId, { messageSeq: seq })
+                  }
+                >
+                  <b>
+                    {kind === "incomplete"
+                      ? "Inspection failed"
+                      : kind.replaceAll("_", " ")}
+                  </b>
+                  <span>#{seq} ↗</span>
+                </button>
+                {location ? (
+                  <Details threadId={threadId} seq={seq} location={location} />
+                ) : (
+                  kind !== "incomplete" && (
+                    <small>Scan history again for details.</small>
+                  )
+                )}
+                <button
+                  className="dismiss"
+                  onClick={() =>
+                    change([issueKey({ seq, kind, location })], !suppressed)
+                  }
+                >
+                  {suppressed
+                    ? "Restore"
+                    : kind === "incomplete"
+                      ? "Dismiss"
+                      : "Not a secret"}
+                </button>
+              </div>
             ))}
           <p>
             Up to 200 recent flags. Opening an event may reveal the original
@@ -232,6 +399,21 @@ function useCounts({ threads }: ExperimentalThreadRowMetadataDataInput) {
   return counts;
 }
 export default definePluginApp((app) => {
+  app.composer.customize({
+    id: "review",
+    scopes: ["thread", "new-thread"],
+    sendMenu: [
+      {
+        id: "not-secret-once",
+        label: "Not a secret · send once",
+        icon: "Shield",
+        description:
+          "Override BB Privacy Guard for this submission only. Other hooks still apply.",
+        run: ({ composer }) =>
+          composer.submit({ experimental_data: "not-secret-once" }),
+      },
+    ],
+  });
   app.slots.experimental_tab({
     ...tab,
     title: "Privacy",

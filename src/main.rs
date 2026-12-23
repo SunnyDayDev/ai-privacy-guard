@@ -25,7 +25,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Check UTF-8 text from stdin. Exit codes 0 clear, 1 findings, 2 incomplete.
-    Scan,
+    Scan {
+        /// Select an isolated detector instead of the configured context scan.
+        #[arg(long, value_enum)]
+        detector: Option<Detector>,
+    },
     /// Add project hooks without overwriting existing policy.
     Init {
         #[arg(value_delimiter = ',', default_value = "git,codex,claude")]
@@ -41,6 +45,12 @@ enum Action {
         stage: String,
     },
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum Detector {
+    Rules,
+    Model,
+}
+
 fn input() -> Result<String, ()> {
     let mut s = String::new();
     std::io::stdin()
@@ -54,8 +64,13 @@ fn input() -> Result<String, ()> {
 }
 fn run() -> Result<u8, ()> {
     match Cli::parse().command {
-        Action::Scan => {
-            let hits = Scanner::load()?.scan(&input()?, false)?;
+        Action::Scan { detector } => {
+            let text = input()?;
+            let hits = match detector {
+                None => Scanner::load()?.scan(&text, false)?,
+                Some(Detector::Rules) => Scanner::default().scan(&text, false)?,
+                Some(Detector::Model) => Scanner::load()?.model(&text)?,
+            };
             println!(
                 "{}",
                 json!({"status":"complete","decision":decide(&hits),"findings":hits})
