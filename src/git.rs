@@ -154,11 +154,11 @@ pub fn check(staged: bool) -> Result<u8, ()> {
         let selection = policy.resolve(Some(rev))?;
         if selection.needs_trust() && !warned {
             eprintln!(
-                "Privacy Guard kept your stricter personal policy. Inspect the staged policy with 'privacy-guard git policy'."
+                "Privacy Guard kept your personal settings for untrusted options. Inspect the staged policy with 'privacy-guard git policy'."
             );
             warned = true;
         }
-        scanner.set_git_policy(selection.effective);
+        scanner.set_git_policy(&selection)?;
         for (index, (path, file)) in delta::changes(rev, staged)?.into_iter().enumerate() {
             let restricted = prohibited(&path);
             let lines = if file.new_path && restricted {

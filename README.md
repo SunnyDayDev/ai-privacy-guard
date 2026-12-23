@@ -180,9 +180,11 @@ or agent hooks.
 #### Share the policy in Git
 
 Commit a regular file named `.ai-privacy-guard.toml` at the repository root.
-The only supported setting is `git.weak`. Worker paths, Gitleaks, daemon
-settings and personal overrides stay in the user's configuration. Unknown
-keys, symlinks, invalid TOML and files larger than 16 KiB stop the check.
+Supported sections are `[git]` (only `weak`), `[ignore]`, `[profiles]` and
+`[gitleaks_rules]`.
+Worker and Gitleaks paths, daemon settings and personal overrides stay in
+the user's configuration. Unknown keys, symlinks, invalid TOML and files
+larger than 16 KiB stop the check.
 
 ```toml
 [git]
@@ -206,7 +208,10 @@ replace `BLOB_ID` below with the full ID you reviewed.
 privacy-guard git policy --trust BLOB_ID
 ```
 
-The trusted version takes precedence for weak signals in this clone.
+Trust applies to the whole file, including its ignore rules and detector
+profiles. Review the staged file itself before granting trust. The CLI
+shows effective profiles and the combined ignore count, omits regex text
+and sets `pending_tuning` when shared tuning still needs trust.
 Only one blob ID is stored in local Git configuration, shared by linked
 worktrees. Trust does not travel with a push. Editing the file, even a
 comment, changes its ID. Restoring the exact trusted version restores
@@ -234,6 +239,145 @@ An absent file uses your personal setting. Only the policy source changes.
 The inspected content still comes from the index or outgoing commits.
 Return to `policy_source = "snapshot"` for versioned policy and explicit
 trust. A repository cannot opt itself into worktree mode.
+
+### Ignore rules and detector profiles
+
+Put personal defaults in `~/.config/ai-privacy-guard/config.toml` after
+any top-level paths. For example, to exempt synthetic examples and keep
+inline Gitleaks exceptions from disabling checks, use
+
+```toml
+[ignore]
+presets = ["env_ref", "redacted"]
+regex = ['demo-[0-9]{1,6}']
+
+[profiles]
+model = "standard"
+gitleaks = "strict"
+```
+
+A team can commit the same sections in `.ai-privacy-guard.toml`. For
+example, a project that uses generated identifiers in its fixtures might use
+
+```toml
+[ignore]
+presets = ["uuid"]
+regex = ['fixture-[A-Z]{3}-[0-9]{4}']
+
+[profiles]
+model = "code"
+```
+
+[Review and trust the staged file](#share-the-policy-in-git) to activate
+these settings. In explicit worktree mode they apply immediately. Ignore
+lists add together. A selected project profile replaces only its corresponding
+personal profile. Git checks resolve policy for each inspected snapshot.
+Run `scan` and agent hooks at the Git worktree root for project settings.
+Other folders use personal defaults. Both isolated detectors honor policy.
+The standalone mail protocol is unchanged.
+
+Choose individual names under `ignore.presets`. The `contextual` model
+profile also applies the following eight presets to model secrets.
+
+| Preset | Recognized format |
+| --- | --- |
+| `git_short_hash` | 7–12 lowercase hex digits after a line-leading `commit `, `blob ` or `git checkout ` |
+| `checksum` | Lowercase hex digest of the correct length after a line-leading MD5, SHA-1, SHA-256 or SHA-512 label and `:` or `=` |
+| `git_ref` | Simple branch, tag and remote paths starting with `refs/heads/`, `refs/tags/` or `refs/remotes/` |
+| `docker_digest` | `sha256:` followed by 64 lowercase hex digits |
+| `env_ref` | `$NAME`, `${NAME}` or `process.env.NAME` with an ASCII variable name |
+| `env_ref_extended` | A quoted variable name in `os.getenv("NAME")`, `System.getenv("NAME")` or `os.environ["NAME"]` |
+| `ci_ref` | Simple CI lookups such as `${{ secrets.NAME }}` or `${{ vars.NAME }}` |
+| `redacted` | `[REDACTED]`, `[SECRET]`, `[TOKEN]`, `[PASSWORD]` or at least four asterisks |
+
+For the first two presets the detector must flag the identifier itself,
+followed by whitespace or the end of input. For example, `commit 34ea23ba`
+qualifies. Bare `34ea23ba`, `password=34ea23ba` and `commit 34Ea23BA` stay
+visible. These checks use text alone and never query Git objects.
+
+The following formats can also describe real secrets. Enable them explicitly
+where appropriate. The `code` profile also includes the first two formats below.
+
+| Preset | Recognized format |
+| --- | --- |
+| `uuid` | Hexadecimal UUID in 8-4-4-4-12 form, either case |
+| `git_hash` | 40 or 64 lowercase hexadecimal digits |
+| `ulid` | 26 uppercase Crockford Base32 characters starting with 0–7 |
+| `template_ref` | Simple dotted lookups such as `{{ name }}` or `{{ .Values.name }}` |
+| `placeholder` | `CHANGE_ME`, `<YOUR_TOKEN>` or `REPLACE_WITH_PASSWORD` with TOKEN, PASSWORD, SECRET or API_KEY |
+
+Each Rust regex matches the **entire finding**. A built-in assignment
+drops one enclosing quote pair for comparison. Other detectors may mark a
+larger span, including the field name. Use TOML literal strings for regex
+backslashes. Each file allows 32 entries total, 256 bytes per regex,
+no empty matches and bounded compilation. Invalid policy stops inspection.
+Use synthetic patterns only. Never put actual secret values in policy.
+
+Exceptions cover built-in `credential` assignments, non-blocking weak
+worker heuristics and eligible model `SECRET` predictions. Each finding
+is evaluated separately. Strong rules, signed links, blocked findings,
+Gitleaks, restricted paths and failures still count. **UUIDs and hashes
+can be credentials.** Leave them enabled for inspection unless the risk
+is acceptable. Short hashes have no general exemption.
+
+| Detector | Profile | Behavior |
+| --- | --- | --- |
+| Model | `standard` (default) | Apply configured exceptions and skip the short blob ID in an exact Privacy Guard Git diagnostic |
+| Model | `contextual` | Apply the eight contextual presets to model secret predictions |
+| Model | `code` | Extend `contextual` with `uuid` and `git_hash` for model secrets |
+| Model | `strict` | Keep model predictions even when an exception matches and block them in Git |
+| Gitleaks | `standard` (default) | Keep the usual stdin scan |
+| Gitleaks | `strict` | Also disregard inline `gitleaks:allow` comments |
+| Gitleaks | `deep` | Apply strict behavior with a maximum decoding depth of 10 |
+
+Profiles adjust [configured detectors](#optional-detectors). They never
+install or enable a worker, change model weights, adjust confidence or
+override BB's detector selection. Gitleaks runs only in Git. Deep decoding
+can reach the existing timeout and stop inspection.
+
+### Custom Gitleaks rules
+
+Set the executable path in personal configuration as described under
+[optional detectors](#optional-detectors). Both personal and trusted project
+TOML support the same declarative settings. The example extends the default
+rules with a synthetic ID format and allows one test range only for that rule.
+
+```toml
+[gitleaks_rules]
+# Uncomment only to run these two rules exclusively.
+# enable = ["github-pat", "custom-demo"]
+
+[[gitleaks_rules.rules]]
+id = "custom-demo"
+regex = 'DEMO_[0-9]{6}'
+
+[[gitleaks_rules.allowlists]]
+target_rules = ["custom-demo"]
+regexes = ['DEMO_000[0-9]{3}']
+```
+
+- An explicit **`enable` list** runs only the named rule IDs.
+  It replaces the personal list in a trusted project. Omit it at both
+  levels to keep all defaults and custom rules. A typo in an enabled ID
+  stops the scan. Use distinct IDs to avoid overriding built-in rules.
+- **Custom rules and allowlists** append across levels. Each
+  allowlist matches the whole secret extracted by Gitleaks. Omitting
+  `target_rules` applies it to every Gitleaks rule. Independent checks
+  still run. The general `[ignore]` section never filters Gitleaks hits.
+- Use **regex syntax supported by both Rust and Gitleaks**.
+  Each expression is limited to 256 bytes and must reject empty input.
+  The combined policy allows 32 custom rules and allowlist expressions
+  in total. ID lists take 1–64 unique ASCII IDs, each up to 64 characters
+  with an alphanumeric first character and letters, digits, dot, dash or
+  underscore thereafter. Arbitrary config paths and commands are unsupported.
+- Allowlists require a **stable Gitleaks 8.x release**
+  from 8.25 onward for [native rule targeting](https://github.com/gitleaks/gitleaks/blob/v8.30.1/README.md#configuration).
+  Custom rules or allowlists generate a private temporary config extending
+  Gitleaks defaults. Its explicit `--config` takes precedence over Gitleaks
+  environment configuration. Move any required external rules into policy
+  before using this feature. Only the inspected additions go to stdin.
+  `privacy-guard git policy` reports counts without expressions. Gitleaks
+  checks native syntax and rule availability when scanning.
 
 ### Agent hooks
 
@@ -276,7 +420,15 @@ have coverage limits. A server-side hook cannot keep text off the BB server.
 Use a trusted local server. **BB Secrets** can write credentials privately.
 The guard checks visible data and does not reopen a destination file.
 
+For dispatch and audit, BB uses [project settings](#ignore-rules-and-detector-profiles)
+in ready worktrees on the primary server host. Remote and unassigned
+environments use server defaults. A history scan applies the current
+environment's policy to the whole thread. Use **Scan session history**
+after changing settings to refresh existing reports.
+
 The audit checks recorded turn starts, completed items, errors and turn diffs.
+BB masks the top-level `providerThreadId` when it is a UUID, preserving
+byte offsets. Identical values in messages or tool data still get inspected.
 It stores a cursor and up to 200 recent flags per thread with categories,
 event identifiers, source labels, positions and keyed comparison tags.
 The header separates unique matches from repeats. For example, three

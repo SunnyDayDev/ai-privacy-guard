@@ -533,3 +533,158 @@ fn push_uses_each_commits_policy_not_the_index() {
     let input = format!("refs/heads/topic {tip} refs/heads/topic {bad}\n");
     assert!(run(d, &["git", "push"], &input).status.success());
 }
+
+#[test]
+fn ignore_rules_are_bounded_exact_and_trusted() {
+    use std::fs;
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    checked(d, &["init", "-q"]);
+    let conf = d.join(".config/ai-privacy-guard");
+    fs::create_dir_all(&conf).unwrap();
+    let personal = conf.join("config.toml");
+    fs::write(&personal, "[ignore]\nregex=['demo-[0-9]+']\n").unwrap();
+    let scan = |s: &str| run(d, &["scan", "--detector", "rules"], s).status.code();
+    assert_eq!(scan("🔑 token='demo-42'"), Some(0));
+    assert_eq!(scan("token=demo-42x"), Some(1));
+    let uuid = "00000000-0000-4000-8000-000000000001";
+    let input = format!("token={uuid}");
+    let file = d.join(".ai-privacy-guard.toml");
+    fs::write(&file, "[ignore]\npresets=['uuid']\n").unwrap();
+    checked(d, &["add", ".ai-privacy-guard.toml"]);
+    assert_eq!(scan(&input), Some(1));
+    let blob = checked(d, &["rev-parse", ":.ai-privacy-guard.toml"]);
+    assert!(
+        run(d, &["git", "policy", "--trust", blob.trim()], "")
+            .status
+            .success()
+    );
+    assert_eq!(scan(&input), Some(0));
+    assert_eq!(scan("token=demo-1"), Some(0));
+    let event = json!({"hook_event_name":"UserPromptSubmit","prompt":input});
+    let hook = run(
+        d,
+        &["hook", "codex", "UserPromptSubmit"],
+        &event.to_string(),
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&hook.stdout).unwrap(),
+        json!({})
+    );
+    assert_eq!(scan("token=demo-1\npassword=SyntheticCanary"), Some(1));
+    assert_eq!(scan("https://example.invalid/?password=demo-1"), Some(1));
+    assert_eq!(scan(&format!("Bearer {uuid}")), Some(1));
+    fs::write(&file, "[ignore]\npresets=['uuid']\n# edit").unwrap();
+    assert_eq!(scan(&input), Some(0));
+    checked(d, &["add", ".ai-privacy-guard.toml"]);
+    assert_eq!(scan(&input), Some(1));
+    for bad in [
+        "[ignore]\nregex=['SyntheticCanary(']",
+        "[ignore]\nregex=['.*']",
+        &format!("[ignore]\nregex=['{}']", "a".repeat(257)),
+        &format!("[ignore]\npresets=[{}]", "'uuid',".repeat(33)),
+        "[ignore]\npresets=['unknown']",
+        "[profiles]\nmodel='off'",
+        "[profiles]\ngitleaks='off'",
+    ] {
+        fs::write(&personal, bad).unwrap();
+        assert_eq!(scan("ok"), Some(2));
+    }
+}
+
+#[test]
+fn profiles_follow_trust_and_gitleaks_cannot_be_ignored() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    checked(d, &["init", "-q"]);
+    let detector = d.join("detector");
+    let script = r#"#!/bin/sh
+cat >/dev/null
+case "$*" in
+  "stdin --no-banner --redact --exit-code 42 --ignore-gitleaks-allow --max-decode-depth 10") exit 42 ;;
+  "stdin --no-banner --redact --exit-code 42 --ignore-gitleaks-allow") exit 0 ;;
+  *) exit 5 ;;
+esac
+"#;
+    fs::write(&detector, script).unwrap();
+    fs::set_permissions(&detector, fs::Permissions::from_mode(0o700)).unwrap();
+    let conf = d.join(".config/ai-privacy-guard");
+    fs::create_dir_all(&conf).unwrap();
+    let config = format!(
+        "gitleaks='{}'\n[profiles]\nmodel='strict'\ngitleaks='strict'\n[ignore]\nregex=['(?s).+']\n",
+        detector.display()
+    );
+    fs::write(conf.join("config.toml"), config).unwrap();
+    fs::write(
+        d.join(".ai-privacy-guard.toml"),
+        "[profiles]\ngitleaks='deep'\n",
+    )
+    .unwrap();
+    checked(d, &["add", ".ai-privacy-guard.toml"]);
+    let policy = |args: &[&str]| -> Value {
+        let out = run(d, &[&["git", "policy"][..], args].concat(), "");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let before = policy(&[]);
+    assert_eq!(before["profiles"]["gitleaks"], "strict");
+    assert_eq!(before["pending_tuning"], true);
+    assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(0));
+    let after = policy(&["--trust", before["blob"].as_str().unwrap()]);
+    assert_eq!(after["profiles"]["model"], "strict");
+    assert_eq!(after["profiles"]["gitleaks"], "deep");
+    assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(1));
+    policy(&["--revoke"]);
+    assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(0));
+}
+
+#[test]
+fn format_presets_are_specific_and_case_sensitive() {
+    use std::fs;
+    let home = tempfile::tempdir().unwrap();
+    let d = home.path();
+    let config = d.join(".config/ai-privacy-guard");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        r#"[ignore]
+presets = ["git_hash", "git_short_hash", "git_ref", "checksum", "env_ref_extended",
+           "ci_ref", "template_ref", "placeholder", "docker_digest", "ulid"]
+"#,
+    )
+    .unwrap();
+    let scan = |value: &str| run(d, &["scan"], &format!("token='{value}'")).status.code();
+    for value in [
+        &"ab34".repeat(10),
+        &"ab34".repeat(16),
+        "refs/heads/feature/example",
+        "os.getenv(\"DEMO\")",
+        "os.environ[\"DEMO\"]",
+        "System.getenv(\"DEMO\")",
+        "${{ secrets.DEMO }}",
+        "${{ vars.DEMO }}",
+        "{{ .Values.example }}",
+        "<YOUR_TOKEN>",
+        "CHANGE_ME",
+        "REPLACE_WITH_PASSWORD",
+        &format!("sha256:{}", "a".repeat(64)),
+        &"0".repeat(26),
+    ] {
+        assert_eq!(scan(value), Some(0));
+    }
+    for value in [
+        &"ab3A".repeat(10),
+        &"ABCD".repeat(16),
+        "34Ea23BA",
+        "34ea23ba",
+        "refs/heads/",
+        "os.getenv(\"DEMO\", \"fallback\")",
+        "${{ secrets.DEMO || other }}",
+        "{{ a + b }}",
+        "CHANGE_ME_extra",
+        "sha256:abcd",
+        &"Z".repeat(26),
+    ] {
+        assert_eq!(scan(value), Some(1));
+    }
+}

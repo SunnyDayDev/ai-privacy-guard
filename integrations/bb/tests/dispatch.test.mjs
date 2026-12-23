@@ -1,6 +1,14 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+  realpathSync,
+  writeFileSync,
+  mkdtempSync,
+  mkdirSync,
+  symlinkSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -26,6 +34,7 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
     settings: { enabled: true },
     sdk: {
       threads: {
+        get: async () => ({ environmentId: null }),
         events: {
           list: async () => [
             {
@@ -228,6 +237,7 @@ test("one-shot user submission, event scope, dismissal and restore", async (t) =
     settings: { enabled: true },
     sdk: {
       threads: {
+        get: async () => ({ environmentId: null }),
         events: {
           list: async ({ afterSeq = 0 }) =>
             rows.filter((r) => r.seq > afterSeq),
@@ -364,6 +374,7 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
     settings: { enabled: true },
     sdk: {
       threads: {
+        get: async () => ({ environmentId: null }),
         events: {
           list: async ({ afterSeq }) => events.filter((e) => e.seq > afterSeq),
         },
@@ -469,4 +480,87 @@ test("old and mixed reports ask for a rescan instead of claiming uniqueness", as
     "1 failed",
   );
   assert.equal(describeCounts(groupIssues([], true).counts), "scan incomplete");
+});
+
+test("only top-level BB provider UUID metadata is masked in place", async () => {
+  const { eventView } = await import("../exposure.ts");
+  const uuid = "00000000-0000-4000-8000-000000000001";
+  const view = (value) =>
+    eventView({
+      id: "e",
+      type: "item/completed",
+      data: {
+        providerThreadId: value,
+        item: { result: { providerThreadId: uuid, output: uuid } },
+      },
+    }).text;
+  assert.equal(view(uuid), [" ".repeat(36), uuid, uuid].join("\n"));
+  assert.equal(view("other"), ["other", uuid, uuid].join("\n"));
+});
+
+test("dispatch and audit use trusted local project policy without applying remote paths", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const path = realpathSync(mkdtempSync(join(home, "repo-")));
+  const run = (bin, ...args) =>
+    execFileSync(bin, args, { cwd: path, encoding: "utf8" }).trim();
+  run("git", "init", "-q");
+  writeFileSync(
+    join(path, ".ai-privacy-guard.toml"),
+    "[ignore]\nregex=['demo-[0-9]+']\n",
+  );
+  run("git", "add", ".ai-privacy-guard.toml");
+  const id = "test";
+  const thread = { id, environmentId: "env" };
+  const env = { id: "env", path, status: "ready", hostId: "local" };
+  const text = "token=demo-42";
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    settings: { enabled: true },
+    sdk: {
+      system: { config: async () => ({ primaryHostId: "local" }) },
+      environments: { get: async () => env },
+      threads: {
+        get: async () => thread,
+        events: {
+          list: async () => [
+            {
+              id: "event",
+              seq: 1,
+              type: "item/completed",
+              data: { result: text },
+            },
+          ],
+        },
+      },
+    },
+  });
+  plugin(bb);
+  t.after(() => harness.lifecycle.dispose());
+  const dispatch = async () =>
+    (
+      await harness.registrations.hooks["message.dispatch"](
+        makeMessageDispatchHookContext({
+          thread,
+          input: { text, blocks: [{ type: "text", text }] },
+        }),
+      )
+    ).action;
+  assert.equal(await dispatch(), "reject");
+  run(
+    join(home, ".local/bin/privacy-guard"),
+    "git",
+    "policy",
+    "--trust",
+    run("git", "rev-parse", ":.ai-privacy-guard.toml"),
+  );
+  assert.equal(await dispatch(), "proceed");
+  await harness.emitThreadEvent("experimental_thread.events", {
+    thread,
+    sequence: 1,
+  });
+  const report = await harness.callRpc("report", { id });
+  assert.equal(report.cursor, 1);
+  assert.deepEqual(report.issues, []);
+  env.hostId = "remote";
+  assert.equal(await dispatch(), "reject");
 });

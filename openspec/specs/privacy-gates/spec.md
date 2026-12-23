@@ -72,6 +72,56 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **THEN** the panel offers a history scan and avoids claiming an exact unique count
 - **AND** the scan preserves dismissals for matching finding locations
 
+### Requirement: Tune noisy findings and detector profiles
+
+The CLI MUST combine personal defaults with explicitly trusted project settings.
+
+#### Scenario: Ignore a known format
+
+- **WHEN** a reviewable assignment, weak heuristic or model secret matches an enabled preset or Rust regex in full
+- **THEN** only that finding is removed, with one pair of assignment quotes excluded from matching
+- **AND** overlapping blocks, stronger worker rules, signed links, Gitleaks and inspection failures survive
+- **AND** unknown presets and invalid or excessive expressions fail inspection without echoing policy values
+
+#### Scenario: Audit BB metadata
+
+- **WHEN** the model flags the top-level provider thread UUID or the exact short blob ID in a Privacy Guard diagnostic
+- **THEN** default inspection omits that finding while preserving offsets and inspecting the same values elsewhere
+- **AND** ignoring arbitrary UUIDs and full Git hashes requires opt-in
+
+#### Scenario: Distinguish references from arbitrary identifiers
+
+- **WHEN** a short lowercase hexadecimal identifier follows a Git commit, blob or checkout marker, or a digest follows a matching checksum label
+- **THEN** the contextual preset can ignore the exact identifier without exempting bare short strings, assignments or mixed-case hashes
+- **AND** the Git hash preset accepts only 40 or 64 lowercase hexadecimal digits
+- **AND** broad UUID, hash, ULID, template and placeholder formats require explicit opt-in
+- **AND** contextual model mode recognizes marked references and leaves bare UUIDs and full hashes visible
+- **AND** code mode additionally recognizes UUIDs and full lowercase Git hashes
+
+#### Scenario: Extend Gitleaks and select rules
+
+- **WHEN** personal or trusted shared policy defines custom Gitleaks rules or allowlists
+- **THEN** Gitleaks extends its built-in rules and evaluates allowlist expressions against whole secrets, optionally scoped to specific rule IDs
+- **AND** project rules and allowlists append to personal entries while an explicit project enable list replaces the personal rule selection
+- **AND** the active selection applies only to Gitleaks and leaves independent checks intact
+- **AND** untrusted changes cannot affect the active rules and approval identity binds the effective configuration
+- **AND** malformed policy, unknown requested IDs, unsupported allowlist versions and detector errors stop inspection without disclosing patterns or findings
+
+#### Scenario: Select detector profiles
+
+- **WHEN** a user configures model and Gitleaks profiles globally or in a trusted project
+- **THEN** each selected project profile overrides its personal default independently and ignore lists combine
+- **AND** model code mode recognizes common identifiers, strict mode retains model predictions and blocks them in Git
+- **AND** Gitleaks strict and deep modes disregard inline exceptions and deep mode increases decoding depth
+- **AND** detector installation, executable paths and required coverage remain personal
+
+#### Scenario: Apply a shared policy to interactive checks
+
+- **WHEN** scanning in a Git worktree or checking a BB message or history in a ready local project
+- **THEN** the CLI uses the trusted index policy or explicitly selected worktree policy
+- **AND** an edited untrusted snapshot cannot introduce exceptions or replace personal detector profiles
+- **AND** BB uses personal defaults without an available local project
+
 ### Requirement: Review staged content
 
 Git MUST inspect only added and replaced lines from the index or outgoing
@@ -103,7 +153,7 @@ commits. New content remains subject to hard prohibitions.
 - **WHEN** a repository tracks a regular `.ai-privacy-guard.toml` at its root
 - **THEN** by default pre-commit reads the policy in the index and pre-push reads the policy in each outgoing commit
 - **AND** unstaged changes have no effect
-- **AND** only the Git weak-signal setting is allowed
+- **AND** only Git weak-signal policy, ignore rules, detector profiles and declarative Gitleaks rules are allowed
 - **AND** a stricter setting applies immediately
 - **AND** a less strict setting requires explicit local trust in that exact policy blob
 - **AND** invalid, oversized or non-regular policy entries stop inspection without disclosing their contents

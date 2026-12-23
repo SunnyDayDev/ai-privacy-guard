@@ -1,6 +1,8 @@
 //! Only the personal configuration can opt into a mutable policy source.
 use super::git;
+use crate::gitleaks::Rules;
 use crate::scanner::{PolicySource, Scanner, Weak};
+use crate::tuning::{Effective, Ignore, Profiles};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::OpenOptions,
@@ -23,7 +25,13 @@ const MAX_BYTES: usize = 16 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Shared {
-    git: ProjectPolicy,
+    git: Option<ProjectPolicy>,
+    #[serde(default)]
+    gitleaks_rules: Rules,
+    #[serde(default)]
+    ignore: Ignore,
+    #[serde(default)]
+    profiles: Profiles,
 }
 
 pub struct Local {
@@ -31,6 +39,9 @@ pub struct Local {
     source: PolicySource,
     personal: Weak,
     trusted_blob: Option<String>,
+    profiles: Profiles,
+    personal_count: usize,
+    gitleaks_rules: Rules,
 }
 
 #[derive(Serialize)]
@@ -41,9 +52,13 @@ pub struct Selection {
     blob: Option<String>,
     trusted: bool,
     pub effective: Weak,
+    pub profiles: Effective,
+    pending_tuning: bool,
+    #[serde(skip)]
+    pub gitleaks_rules: Rules,
 }
 
-fn worktree(root: &Path) -> Result<Option<(String, Weak)>, ()> {
+fn worktree(root: &Path) -> Result<Option<(String, Shared)>, ()> {
     use rustix::fs::OFlags;
     let file = match OpenOptions::new()
         .read(true)
@@ -65,16 +80,16 @@ fn worktree(root: &Path) -> Result<Option<(String, Weak)>, ()> {
         return Err(());
     }
     let policy: Shared = toml::from_str(&raw).map_err(|_| ())?;
-    Ok(Some((super::digest(raw.as_bytes())?, policy.git.weak)))
+    Ok(Some((super::digest(raw.as_bytes())?, policy)))
 }
 
 impl Selection {
     pub fn needs_trust(&self) -> bool {
-        self.shared.is_some_and(|weak| weak < self.effective)
+        self.pending_tuning || self.shared.is_some_and(|weak| weak < self.effective)
     }
 }
 
-fn read_policy(tree: Option<&str>) -> Result<Option<(String, Weak)>, ()> {
+fn read_policy(tree: Option<&str>) -> Result<Option<(String, Shared)>, ()> {
     let entry = match tree {
         Some(tree) => git(&["ls-tree", "--full-tree", "-z", tree, "--", FILE])?,
         None => git(&[
@@ -114,7 +129,7 @@ fn read_policy(tree: Option<&str>) -> Result<Option<(String, Weak)>, ()> {
         return Err(());
     }
     let policy: Shared = toml::from_str(&raw).map_err(|_| ())?;
-    Ok(Some((id.to_string(), policy.git.weak)))
+    Ok(Some((id.to_string(), policy)))
 }
 
 impl Local {
@@ -141,6 +156,9 @@ impl Local {
             source,
             personal,
             trusted_blob,
+            profiles: scanner.profiles,
+            personal_count: scanner.ignore.len(),
+            gitleaks_rules: scanner.gitleaks_rules.clone(),
         })
     }
 
@@ -149,14 +167,35 @@ impl Local {
             PolicySource::Snapshot => read_policy(tree),
             PolicySource::Worktree => worktree(&self.root),
         }.inspect_err(|_| {
-            eprintln!("Privacy Guard could not read {FILE}. Expected a regular TOML file up to 16 KiB with only [git] weak.");
+            eprintln!("Privacy Guard could not read {FILE}. Expected a regular TOML file up to 16 KiB with valid [git], [ignore], [profiles] or [gitleaks_rules] settings.");
         })?;
-        let (blob, shared) = policy.unzip();
+        let (blob, shared_policy) = policy.unzip();
         let trusted =
             self.source == PolicySource::Snapshot && blob.is_some() && self.trusted_blob == blob;
+        let apply = trusted || self.source == PolicySource::Worktree;
+        let mut pending_tuning = false;
+        let mut profiles = self.profiles.personal(self.personal_count);
+        let mut shared = None;
+        let mut gitleaks_rules = self.gitleaks_rules.clone();
+        if let Some(policy) = shared_policy {
+            shared = policy.git.map(|p| p.weak);
+            let configured =
+                self.profiles
+                    .resolve(policy.profiles, &policy.ignore, self.personal_count)?;
+            if apply {
+                profiles = configured;
+                gitleaks_rules.merge(policy.gitleaks_rules)?;
+            } else {
+                policy.gitleaks_rules.validate()?;
+                pending_tuning = !policy.gitleaks_rules.is_empty()
+                    || policy.ignore.len() > 0
+                    || policy.profiles.model.is_some()
+                    || policy.profiles.gitleaks.is_some();
+            }
+        }
         let personal = self.personal;
         let proposed = shared.unwrap_or(personal);
-        let effective = if trusted || self.source == PolicySource::Worktree {
+        let effective = if apply {
             proposed
         } else {
             personal.max(proposed)
@@ -168,6 +207,9 @@ impl Local {
             blob,
             trusted,
             effective,
+            profiles,
+            pending_tuning,
+            gitleaks_rules,
         })
     }
 }
@@ -191,9 +233,16 @@ pub fn show(trust: Option<&str>, revoke: bool) -> Result<u8, ()> {
             );
             return Err(());
         }
+        // Validate the combined policy before changing an existing trust grant.
+        local.trusted_blob = Some(id.to_owned());
+        selection = local.resolve(None)?;
+        if !selection.trusted {
+            return Err(());
+        }
         git(&["config", "--local", "--replace-all", TRUST, id])?;
-        selection = Local::load(&scanner)?.resolve(None)?;
     }
-    println!("{}", serde_json::to_string(&selection).map_err(|_| ())?);
+    let mut output = serde_json::to_value(&selection).map_err(|_| ())?;
+    output["gitleaks_rules"] = selection.gitleaks_rules.summary();
+    println!("{output}");
     Ok(0)
 }

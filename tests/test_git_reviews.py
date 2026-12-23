@@ -1,6 +1,7 @@
 """Cross-client Git review using only synthetic inputs and disposable clones."""
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -177,3 +178,80 @@ class GitReview(unittest.TestCase):
         records = self.cli("reviews")
         self.assertEqual(len(records), 2)
         self.assertNotEqual(records[0]["revision"], records[1]["revision"])
+
+    def test_invalid_gitleaks_policy_is_incomplete(self):
+        for bad in ["enable=[]", "enable=['--config']", "enable=['a,b']",
+                    "allowlists=[{regexes=['.*']}]", "extend={path='anything'}",
+                    "rules=[{id='example',regex='SyntheticCanary('}]",
+                    "rules=[{id='a',regex='b'},{id='a',regex='c'}]"]:
+            self.config.write_text("[gitleaks_rules]\n" + bad)
+            self.invoke(CLI, "git", "policy", fail=True)
+
+    @unittest.skipUnless(shutil.which("gitleaks"), "requires Gitleaks")
+    def test_native_gitleaks_policy(self):
+        self.config.write_text(f"""gitleaks='{shutil.which("gitleaks")}'
+[gitleaks_rules]
+enable=['custom-first']
+[[gitleaks_rules.rules]]
+id='custom-first'
+regex='DEMO_[0-9]{{4,5}}'
+""")
+        self.policy.write_text("""[gitleaks_rules]
+enable=['custom-first','custom-second']
+[[gitleaks_rules.rules]]
+id='custom-second'
+regex='DEMO_[1-9]{4}'
+[[gitleaks_rules.allowlists]]
+target_rules=['custom-first']
+regexes=['DEMO_[0-9]{4}']
+""")
+        def inspect(s, code):
+            (self.repo / "notes").write_text(s)
+            self.invoke("git", "add", "notes", self.policy)
+            out = subprocess.run([CLI, "git", "staged"], cwd=self.repo, env=self.env,
+                                 capture_output=True, start_new_session=True, timeout=15)
+            self.assertEqual(out.returncode, code)
+            self.assertNotIn(s.encode(), out.stderr + out.stdout)
+
+        inspect("DEMO_0000", 1)
+        info = self.cli("policy")
+        self.assertTrue(info["pending_tuning"])
+        self.assertNotIn("DEMO_", json.dumps(info))
+        self.cli("policy", "--trust", info["blob"])
+        inspect("DEMO_0000", 0)
+        inspect("DEMO_00000", 1)
+        inspect("DEMO_1234", 1)
+        self.policy.write_text(self.policy.read_text().replace(",'custom-second'", ""))
+        inspect("DEMO_0000", 1)
+        self.cli("policy", "--trust", self.cli("policy")["blob"])
+        inspect("DEMO_1234", 0)
+        self.config.write_text(self.config.read_text().replace("enable=['custom-first']", "enable=['missing-rule']"))
+        self.cli("policy", "--revoke")
+        inspect("ordinary", 2)
+
+    def test_conflicting_gitleaks_rule_does_not_replace_trust(self):
+        self.config.write_text("[[gitleaks_rules.rules]]\nid='local-demo'\nregex='DEMO[0-9]+'\n")
+        original = "[[gitleaks_rules.rules]]\nid='shared-demo'\nregex='SHARED[0-9]+'\n"
+        self.policy.write_text(original)
+        self.invoke("git", "add", self.policy)
+        info = self.cli("policy", "--trust", self.cli("policy")["blob"])
+        self.assertEqual(info["gitleaks_rules"]["custom_rules"], 2)
+        self.policy.write_text(original.replace("shared-demo", "local-demo"))
+        self.invoke("git", "add", self.policy)
+        self.invoke(CLI, "git", "policy", "--trust", self.cli("policy")["blob"], fail=True)
+        self.policy.write_text(original)
+        self.invoke("git", "add", self.policy)
+        self.assertTrue(self.cli("policy")["trusted"])
+
+    def test_allowlists_require_supported_gitleaks(self):
+        tool = self.repo.parent / "scanner"
+        tool.write_text("#!/bin/sh\nif [ \"$1\" = version ]; then echo 8.24.0; else cat >/dev/null; fi\n")
+        tool.chmod(0o700)
+        self.config.write_text(f"""gitleaks='{tool}'
+[[gitleaks_rules.allowlists]]
+target_rules=['generic-api-key']
+regexes=['test-[0-9]+']
+""")
+        (self.repo / "notes").write_text("ordinary")
+        self.invoke("git", "add", "notes")
+        self.invoke(CLI, "git", "staged", fail=True)
