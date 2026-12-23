@@ -102,10 +102,19 @@
   border-radius: 6px;
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
+.apg .match .context {
+  position: relative;
+  max-height: 15em;
+}
+.apg .match mark {
+  background: #ffda80;
+  color: #281a00;
+  border-radius: 3px;
+}
 .apg .finding summary {
   cursor: pointer;
 }
-.apg .finding .buttons button:first-child:not(:only-child) {
+.apg .finding > .buttons button:first-child:not(:only-child) {
   border-color: #d68a27;
 }
 .apg .outdated {
