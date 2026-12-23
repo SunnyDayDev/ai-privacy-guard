@@ -4,6 +4,13 @@ description: Review local AI Privacy Guard hook status and handle potential expo
 ---
 
 Use the Privacy tab to review suspected events and inspect project hooks.
+Drag a finding into the composer to mention its location. Privacy Guard
+uses `[SECRET]` for inspection. The agent gets the source thread and event.
+Click a mention to highlight the finding in Privacy without revealing the
+value or expanding a collapsed group.
+Explain in Side Chat prepares a question in the side panel. Sending starts
+a separate conversation without copying history. Discuss the category and
+safe next steps using the supplied metadata. Do not fetch the original value.
 The CLI command `privacy-guard status` reads registrations in the current folder.
 Install hooks only at the user's request. Check trust in the agent.
 Never paste, ask for or print a credential. Use BB Secrets for secure entry.

@@ -50,6 +50,38 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** no match text is stored in the report, notification, log or plugin RPC
 - **AND** an unavailable or mismatched event cannot reveal a value
 
+#### Scenario: Drag a finding into a BB draft
+
+- **WHEN** a reviewer drags an active or suppressed finding, even during temporary reveal
+- **THEN** the composer highlights the drop target and inserts a compact BB mention showing the category and event number inline with the question
+- **AND** the drag, draft and resolved agent context contain no match text, field name, event excerpt or comparison tag
+- **AND** cancellation leaves the draft unchanged and dropping never submits it
+- **AND** inspection failures offer no secret actions
+
+#### Scenario: Follow a finding mention
+
+- **WHEN** a reviewer clicks a finding mention in a draft or sent message
+- **THEN** Privacy opens in the source thread and selects Active or Suppressed without changing group expansion
+- **AND** the panel scrolls to the matching occurrence or its collapsed group and briefly highlights it without opening or revealing the original event
+- **AND** a collapsed group identifies the linked occurrence during the highlight
+- **AND** an expired mention shows an unavailable notice instead of selecting another finding in that event
+
+#### Scenario: Ask for an explanation in a side chat
+
+- **WHEN** a reviewer selects Explain in Side Chat
+- **THEN** BB prepares an editable question with the same location mention without reading the event
+- **AND** on submission a separate side chat starts without copying the original thread history
+- **AND** both drafts follow ordinary dispatch inspection without an automatic exception
+
+#### Scenario: Discuss a finding without counting another exposure
+
+- **WHEN** a finding mention is sent
+- **THEN** the agent receives the original thread and event reference, source, line and match position when available
+- **AND** the mention resolves from report metadata alone and a stale or invalid reference cannot resolve
+- **AND** dispatch and history inspection see `[SECRET]` in place of the finding label
+- **AND** the reference itself increases neither unique nor repeat counts, including after a rescan
+- **AND** other text, including an actual credential next to the reference, remains subject to inspection at its original byte positions
+
 #### Scenario: Review repeated exposures in one thread
 
 - **WHEN** the same matched value appears three times and another value appears once

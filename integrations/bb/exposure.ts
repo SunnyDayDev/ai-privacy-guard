@@ -2,6 +2,20 @@
 import type { Counts, Issue, Report } from "./contract.ts";
 import { z } from "zod";
 
+export const kinds = z.enum([
+  "credential",
+  "authorization",
+  "private_key",
+  "provider_token",
+  "url_credentials",
+  "token",
+  "model_secret",
+  "license_key",
+  "signed_url",
+  "password",
+  "otp",
+]);
+
 export const locationSchema = z
   .object({
     eventId: z.string().min(1).max(256),
@@ -21,6 +35,72 @@ export const locationSchema = z
   })
   .strict();
 export type Location = z.infer<typeof locationSchema>;
+
+export const findingProvider = "finding";
+export const threadIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function categoryLabel(kind: string) {
+  if (kind === "otp") return "OTP Code";
+  return kind.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function findingThread(id: unknown) {
+  if (typeof id !== "string" || id.length > 200) return;
+  const [thread, seq, kind, start, ...rest] = id.split(":");
+  if (
+    rest.length ||
+    !threadIdPattern.test(thread) ||
+    !kinds.safeParse(kind).success ||
+    !/^[0-9]{1,16}$/.test(seq) ||
+    !Number.isSafeInteger(Number(seq)) ||
+    !/^(?:-|[0-9]{1,6})$/.test(start)
+  )
+    return;
+  return thread;
+}
+
+// A short label alone (for example a number after a token name) is not
+// evidence of a plugin mention. Derive eligible labels from BB resources.
+export function collectReference(labels: Set<string>, value: unknown) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("pluginId" in value) ||
+    value.pluginId !== "ai-privacy-guard" ||
+    !("kind" in value) ||
+    value.kind !== "plugin" ||
+    !("itemId" in value) ||
+    typeof value.itemId !== "string" ||
+    !value.itemId.startsWith(findingProvider + ":")
+  )
+    return;
+  const id = value.itemId.slice(findingProvider.length + 1);
+  if (!findingThread(id)) return;
+  const [, seq, kind] = id.split(":");
+  labels.add(`${categoryLabel(kind)} #${seq}`);
+}
+
+// Build the pill from report metadata only, even when Details is visible.
+export function findingMention(
+  threadId: string,
+  { kind, seq, location }: Issue,
+) {
+  if (
+    !threadIdPattern.test(threadId) ||
+    !kinds.safeParse(kind).success ||
+    !Number.isSafeInteger(seq) ||
+    seq < 0
+  )
+    return;
+  if (location && !locationSchema.safeParse(location).success) return;
+  return {
+    provider: findingProvider,
+    id: `${threadId}:${seq}:${kind}:${location?.start ?? "-"}`,
+    label: `${categoryLabel(kind)} #${seq}`,
+  };
+}
+export type FindingMention = NonNullable<ReturnType<typeof findingMention>>;
+
 type Source = Location["source"];
 type Event = { id: string; type: string; data: unknown };
 const encoder = new TextEncoder();
@@ -40,6 +120,7 @@ function sourceFor(key: string, fallback: Source): Source {
 }
 
 export function eventView(event: Event) {
+  const references = new Set<string>();
   const fields: string[] = [];
   const messages: { start: number; end: number; text: string }[] = [];
   const lines: { start: number; end: number; line: number; source: Source }[] =
@@ -65,6 +146,7 @@ export function eventView(event: Event) {
     else if (value && typeof value === "object") {
       if ("type" in value && typeof value.type === "string")
         source = sourceFor(value.type, source);
+      if (source === "Message") collectReference(references, value);
       for (const [key, child] of Object.entries(value)) {
         if (
           /^(id|threadId|turnId|requestId|itemId|base64|imageData)$/i.test(key)
@@ -94,6 +176,7 @@ export function eventView(event: Event) {
     eventId: event.id,
     text: fields.join("\n"),
     messages,
+    references,
     lines,
     size: offset - 1,
   };

@@ -102,11 +102,6 @@
   border-radius: 6px;
   background: color-mix(in srgb, currentColor 8%, transparent);
 }
-.apg .finding .dismiss {
-  font-size: 12px;
-  padding: 2px 7px;
-  margin-top: 5px;
-}
 .apg .finding summary {
   cursor: pointer;
 }
@@ -137,4 +132,40 @@
 }
 .apg .multiplicity[aria-expanded="true"]::after {
   content: " ▴";
+}
+.apg .issue[draggable="true"] {
+  cursor: grab;
+}
+.apg .issue[draggable="true"]::before {
+  content: "⠿";
+  opacity: 0.6;
+}
+.apg .issue[draggable="true"] b {
+  flex: 1;
+  text-align: left;
+}
+.apg .finding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.apg .finding-actions button {
+  font-size: 12px;
+  padding: 2px 7px;
+}
+.apg-drop {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 6px;
+  text-align: center;
+}
+.apg-over {
+  border-radius: 12px;
+  outline: 2px solid color-mix(in oklab, var(--primary) 55%, transparent);
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+}
+[data-prompt-mention-resource*='"pluginId":"ai-privacy-guard"'][data-prompt-mention-resource*='"itemId":"finding:'] {
+  cursor: pointer;
 }

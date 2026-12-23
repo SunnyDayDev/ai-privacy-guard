@@ -453,6 +453,34 @@ stay out of plugin storage and RPC. A missing event or a match spanning
 fields may prevent display. An incomplete flag means inspection failed.
 The plugin cannot determine exactly what a provider saw.
 
+Drag a finding from **Active** or **Suppressed** onto the highlighted BB
+composer to add an inline mention such as **Model Secret #342**.
+Dropping leaves the message unsent. Click a mention in the draft or sent
+message to open Privacy and briefly highlight the finding in the source
+thread. A collapsed group stays closed and identifies the linked event.
+Clicking the finding itself still opens the original event.
+When you send, BB resolves the mention from report metadata and gives the
+agent the source thread and event plus the source, line and UTF-8 byte
+position in the inspected event when available.
+This identifies the location even in a different chat. The value and field
+name stay out of the mention even during reveal. If the finding has expired
+from the report, scan history and attach it again.
+
+Dispatch and message history inspection replace the rendered finding label
+with `[SECRET]`, preserving byte positions. A reference adds no exposure or
+repeat. Other message text still goes through inspection. Recognizing a
+label requires the BB mention resource or the plugin's formatted context
+block. A plain copy without either is inspected normally. Tool output
+gets no such exception.
+
+**Explain in Side Chat** prepares an editable question with the same reference.
+Sending it opens a separate chat in the side panel. Privacy Guard starts a
+fresh thread because BB's built-in side chat forks the original history,
+which may already contain the value. The new chat can still access its
+selected workspace. An agent with thread access could still read the event
+if asked. Discussing a finding does not remove existing exposures.
+Normal dispatch settings apply to both drafts, including any edits you make.
+
 #### Detector settings
 
 Open AI Privacy Guard settings in BB. **Before sending** and **Recorded

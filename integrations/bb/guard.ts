@@ -1,3 +1,4 @@
+import { categoryLabel, kinds, locationSchema } from "./exposure.ts";
 import { evaluate, type Detector } from "./policy.ts";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
@@ -5,19 +6,6 @@ import { join } from "node:path";
 import { z } from "zod";
 
 export const binary = join(homedir(), ".local", "bin", "privacy-guard");
-export const kinds = z.enum([
-  "credential",
-  "authorization",
-  "private_key",
-  "provider_token",
-  "url_credentials",
-  "token",
-  "model_secret",
-  "license_key",
-  "signed_url",
-  "password",
-  "otp",
-]);
 const hookState = z.enum(["installed", "missing", "outdated", "conflict"]);
 export const states = z.record(z.string(), hookState);
 // The CLI also reports per-user state. Only project hooks belong in BB.
@@ -108,6 +96,58 @@ async function inspect(
   return r.findings;
 }
 
+// BB retains the rendered mention in message text, including on replay when
+// the structured mention may be gone. Match only our closed label grammar.
+const kindsPattern = kinds.options.map(categoryLabel).join("|");
+const sourcesPattern = locationSchema.shape.source.options.join("|");
+const label = String.raw`(?:${kindsPattern}) #[0-9]{1,16}`;
+const labels = new RegExp(String.raw`(?:@(${label})(?!\w)|^(${label})$)`, "g");
+// On replay BB may keep only the agent-only context block. Accept exactly
+// the provider's metadata format, never arbitrary text after the header.
+const contexts = new RegExp(
+  String.raw`^Context for @((?:${kindsPattern}) #([0-9]{1,16})) \(resolved by plugin "ai-privacy-guard"\):\n\n` +
+    String.raw`Privacy Guard flagged \[SECRET\] in @thread:thr_[23456789abcdefghijkmnpqrstuvwxyz]{10}#msg=\2` +
+    String.raw`(?:, (?:${sourcesPattern}), line [0-9]{1,6}, UTF-8 byte [0-9]{1,6})?\. Discuss this location without retrieving or repeating the value\.$`,
+  "gm",
+);
+type Field = { start: number; text: string };
+
+export function inspectionView(
+  text: string,
+  messages: Field[] = [{ start: 0, text }],
+  references = new Set<string>(),
+) {
+  if (Buffer.byteLength(text) > 524288) throw new Error("Limit");
+  const spans: { start: number; end: number }[] = [];
+  let bytes: Buffer | undefined;
+  function mask(field: Field, pattern: RegExp, context: boolean) {
+    let offset = field.start,
+      last = 0;
+    for (const match of field.text.matchAll(pattern)) {
+      if (context) references.add(match[1]);
+      else if (!references.has(match[1] ?? match[2])) continue;
+      const start =
+        offset + Buffer.byteLength(field.text.slice(last, match.index));
+      const end = start + Buffer.byteLength(match[0]);
+      bytes ??= Buffer.from(text);
+      if (bytes[start] === 32) continue; // Label inside an already blanked context.
+      // Preserve UTF-8 byte ranges and line numbers for findings elsewhere.
+      for (let i = start; i < end; i++) if (bytes[i] !== 10) bytes[i] = 32;
+      if (!context) bytes.write("[SECRET]", start);
+      spans.push({ start, end });
+      offset = end;
+      last = match.index + match[0].length;
+    }
+  }
+  for (const field of messages) mask(field, contexts, true);
+  if (references.size) for (const field of messages) mask(field, labels, false);
+  return {
+    text: bytes?.toString() ?? text,
+    keep: (hit: Finding) =>
+      !spans.some((s) => s.start <= hit.start && hit.end <= s.end),
+  };
+}
+
 export function inspectText(
   text: string,
   mode: string,
@@ -115,9 +155,12 @@ export function inspectText(
   keepStrong: boolean,
   interactive = false,
   cwd = "/",
+  messages?: Field[],
+  references?: Set<string>,
 ) {
-  return evaluate(mode, fallback, keepStrong, (detector) =>
-    inspect(text, detector, interactive, cwd),
+  const view = inspectionView(text, messages, references);
+  return evaluate(mode, fallback, keepStrong, async (detector) =>
+    (await inspect(view.text, detector, interactive, cwd)).filter(view.keep),
   );
 }
 

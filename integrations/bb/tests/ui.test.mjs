@@ -11,7 +11,7 @@ registerHooks({
       : next(url, ctx);
   },
 });
-test("side panel links directly to the flagged message", async (t) => {
+async function setup(t) {
   const dom = new JSDOM("<!doctype html><body></body>", {
     url: "http://localhost",
   });
@@ -28,8 +28,82 @@ test("side panel links directly to the flagged message", async (t) => {
   const { loadPluginApp, renderSlot } =
     await import("@get-bb/plugin-sdk/testing/app");
   const app = await loadPluginApp(() => import("../app.tsx"));
+  const { fireEvent } = await import("@testing-library/react");
+  t.after(() => dom.window.close());
+  return { app, dom, renderSlot, fireEvent };
+}
+test("Explain in Side Chat prepares a location mention without forking history", async (t) => {
+  const { app, renderSlot, fireEvent } = await setup(t);
   assert.equal(app.threadHeaderRows.length, 1);
   assert.equal(app.threadRowMetadata.length, 1);
+  const starts = [];
+  const explanation = renderSlot(
+    app.tabs[0],
+    { threadId: "source", environment: null },
+    {
+      rpc: {
+        report: () => ({
+          issues: [
+            { seq: 1, kind: "incomplete" },
+            { seq: 2, kind: "token", suppressed: true },
+          ],
+          cursor: 2,
+          incomplete: false,
+        }),
+      },
+      sdk: {
+        threads: {
+          spawn: async (args) => {
+            starts.push(args);
+            return { id: "thr_side" };
+          },
+        },
+      },
+      experimental_panel: { openTab: () => true },
+    },
+  );
+  try {
+    assert.equal(
+      (await explanation.findByText("Inspection failed")).closest("button")
+        .draggable,
+      false,
+    );
+    assert.equal(explanation.queryByText("Explain in Side Chat"), null);
+    explanation.getByText("Suppressed (1)").click();
+    (await explanation.findByText("Explain in Side Chat")).click();
+    const draft = await explanation.findByTestId(
+      "bb-new-thread-composer-input",
+    );
+    assert.match(draft.value, /@Token #2/);
+    assert.ok(!draft.value.includes("[SECRET]"));
+    assert.equal(starts.length, 0);
+    fireEvent.change(draft, { target: { value: draft.value + " More?" } });
+    explanation.getByTestId("bb-new-thread-composer-submit").click();
+    await explanation.findByText("Review");
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].visibility, "hidden");
+    assert.equal(starts[0].lifecycleOwnerThreadId, "source");
+    assert.equal(starts[0].sourceThreadId, undefined);
+    assert.equal(starts[0].pluginSubmission, undefined);
+    assert.match(starts[0].input[0].text, /More\?$/);
+    const { options } = explanation.inspection.experimental_panelCalls.at(-1);
+    assert.deepEqual(options.params, { threadId: "thr_side" });
+    const chat = renderSlot(
+      app.tabs.find((tab) => tab.id === options.tab.id),
+      { threadId: "source", environment: null, params: options.params },
+    );
+    assert.equal(
+      chat.getByTestId("bb-thread-chat").dataset.threadId,
+      "thr_side",
+    );
+    chat.unmount();
+  } finally {
+    explanation.unmount();
+  }
+});
+
+test("side panel links to the event and drags only a location mention during reveal", async (t) => {
+  const { app, dom, renderSlot, fireEvent } = await setup(t);
   const [send] = app.composerCustomizations[0].sendMenu;
   let submission;
   await send.run({
@@ -249,7 +323,6 @@ test("side panel links directly to the flagged message", async (t) => {
   );
   t.after(() => {
     slot.unmount();
-    dom.window.close();
   });
   await slot.findByText("/active/demo");
   await slot.findByText("Open Project hooks");
@@ -272,8 +345,58 @@ test("side panel links directly to the flagged message", async (t) => {
   assert.equal(slot.queryByText(sample), null);
   (await slot.findByText("Reveal for 10s")).click();
   await slot.findByText(sample);
-  dom.window.dispatchEvent(new dom.window.Event("blur"));
-  await slot.findByText("Reveal for 10s");
+  const target = renderSlot(
+    app.composerCustomizations[0].banners[0],
+    {},
+    {
+      composer: { text: "Question", attachmentCount: 1 },
+    },
+  );
+  try {
+    target.container.setAttribute("data-promptbox-shell", "");
+    const data = new Map([["text/html", sample]]);
+    const dataTransfer = {
+      clearData: () => data.clear(),
+      setData: (key, value) => data.set(key, value),
+      setDragImage: (node) => assert.ok(!node.textContent.includes(sample)),
+    };
+    const source = slot.getByText("credential").closest("button");
+    assert.equal(source.draggable, true);
+    fireEvent.dragStart(source, { dataTransfer });
+    const label = "Credential #21";
+    assert.deepEqual([...data], [["text/plain", label]]);
+    fireEvent.dragOver(target.container, { dataTransfer });
+    await target.findByText("Mention finding");
+    assert.ok(target.container.classList.contains("apg-over"));
+    fireEvent.dragLeave(target.container);
+    assert.ok(!target.container.classList.contains("apg-over"));
+    fireEvent.dragOver(target.container, { dataTransfer });
+    fireEvent.dragEnd(source);
+    assert.ok(!target.container.classList.contains("apg-over"));
+    assert.equal(target.queryByText("Mention finding"), null);
+    assert.equal(target.composer.text, "Question");
+    fireEvent.dragStart(slot.getByText(sample), { dataTransfer });
+    assert.deepEqual([...data], [["text/plain", label]]);
+    data.set("text/plain", sample);
+    fireEvent.drop(target.container, { dataTransfer });
+    assert.equal(target.composer.text, "Question @" + label + " ");
+    const [mention] = target.composer.draft.mentions;
+    assert.equal(mention.kind, "plugin");
+    assert.equal(mention.provider, "finding");
+    assert.equal(mention.label, label);
+    assert.ok(!JSON.stringify(mention).includes(sample));
+    assert.equal(target.composer.attachmentCount, 1);
+    assert.deepEqual(target.composer.submits, []);
+    assert.equal(target.queryByText("Mention finding"), null);
+    fireEvent.dragStart(slot.getByText(sample), { dataTransfer });
+    fireEvent.dragOver(target.container, { dataTransfer });
+    dom.window.dispatchEvent(new dom.window.Event("blur"));
+    await slot.findByText("Reveal for 10s");
+    assert.ok(!target.container.classList.contains("apg-over"));
+    assert.equal(target.queryByText("Mention finding"), null);
+  } finally {
+    target.unmount();
+  }
   assert.equal(slot.queryByText(sample), null);
   assert.equal(slot.queryByText("password"), null);
   assert.equal(slot.queryByText("token"), null);
@@ -294,7 +417,6 @@ test("side panel links directly to the flagged message", async (t) => {
   );
   (await slot.findByText("Project hooks")).click();
   await slot.findByText("Review commit");
-  const { fireEvent } = await import("@testing-library/react");
   fireEvent.change(await slot.findByLabelText("Push destination"), {
     target: { value: "origin/main" },
   });
@@ -303,4 +425,96 @@ test("side panel links directly to the flagged message", async (t) => {
   assert.deepEqual(decisions, [
     { kind: "approve", id: request.id, pushTo: "origin/main" },
   ]);
+});
+
+test("a compact finding pill highlights its suppressed group without expanding it", async (t) => {
+  const { app, dom, renderSlot, fireEvent } = await setup(t);
+  const threadId = "thr_23456789ab",
+    pluginId = "ai-privacy-guard";
+  const issue = {
+    kind: "model_secret",
+    seq: 342,
+    group: 0,
+    suppressed: true,
+    location: {
+      eventId: "e",
+      start: 48,
+      end: 52,
+      size: 62,
+      source: "Tool output",
+      line: 2,
+    },
+  };
+  const { findingMention } = await import("../exposure.ts");
+  const mention = findingMention(threadId, issue);
+  assert.equal(mention.label, "Model Secret #342");
+  const pill = document.createElement("span");
+  pill.setAttribute("data-prompt-mention", "true");
+  const setMention = (owner) =>
+    pill.setAttribute(
+      "data-test-prompt-mention",
+      JSON.stringify({
+        mention: { kind: "plugin", pluginId: owner, ...mention },
+        text: "@" + mention.label,
+      }),
+    );
+  document.body.append(pill);
+  const options = {
+    pluginId,
+    context: { threadId },
+    experimental_panel: { openTab: () => true },
+  };
+  const overlay = renderSlot(app.appOverlays[0], {}, options);
+  t.after(() => overlay.unmount());
+  setMention("another-plugin");
+  fireEvent.click(pill);
+  assert.equal(overlay.inspection.experimental_panelCalls.length, 0);
+  setMention(pluginId);
+  fireEvent.click(pill);
+  const { tab, target } = overlay.inspection.experimental_panelCalls[0].options;
+  assert.equal(tab.id, "privacy");
+  assert.equal(target, mention.id);
+  let scrolled, flashed;
+  dom.window.HTMLElement.prototype.scrollIntoView = function () {
+    scrolled = this;
+  };
+  dom.window.HTMLElement.prototype.animate = function () {
+    flashed = this;
+  };
+  const render = (id) =>
+    renderSlot(
+      app.tabs[0],
+      { threadId, environment: null },
+      {
+        ...options,
+        experimental_fixedTabTarget: { tabId: tab.id, target: id },
+        rpc: {
+          report: () => ({
+            issues: [
+              issue,
+              {
+                ...issue,
+                seq: 358,
+                location: { ...issue.location, start: 54, end: 57 },
+              },
+            ],
+            cursor: 358,
+            incomplete: false,
+          }),
+        },
+      },
+    );
+  const result = render(target);
+  await result.findByText("×2");
+  assert.equal(result.getByText("×2").getAttribute("aria-expanded"), "false");
+  assert.equal(result.queryByText("#342 ↗"), null);
+  result.getByText("Linked event #342");
+  assert.equal(scrolled, result.getByText("#358 ↗").closest("button"));
+  assert.equal(flashed, scrolled);
+  assert.equal(result.inspection.navigateCalls.length, 0);
+  assert.equal(result.queryByText("Reveal for 10s"), null);
+  result.unmount();
+  const expired = render(target.replace(/:48$/, ":47"));
+  await expired.findByText(/Finding unavailable/);
+  expired.unmount();
 });
