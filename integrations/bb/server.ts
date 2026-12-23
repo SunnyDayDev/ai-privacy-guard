@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+import { realpath } from "node:fs/promises";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   rpc,
@@ -100,6 +102,22 @@ export default function plugin(bb: BbPluginApi) {
       })),
     };
   }
+  // Keep inspection on the server. Never interpret a remote path locally.
+  async function localProject(environmentId: string | null) {
+    if (!environmentId) return;
+    const env = await bb.sdk.environments.get({ environmentId });
+    if (
+      env.id !== environmentId ||
+      env.status !== "ready" ||
+      !env.path ||
+      env.hostId !== (await bb.sdk.system.config()).primaryHostId
+    )
+      return;
+    if (!isAbsolute(env.path) || (await realpath(env.path)) !== env.path)
+      throw new Error("Invalid environment");
+    return env.path;
+  }
+
   bb.experimental_hooks.on(
     "message.dispatch",
     async ({
@@ -119,6 +137,7 @@ export default function plugin(bb: BbPluginApi) {
           config.dispatchFallback,
           config.keepStrong,
           true,
+          await localProject(thread.environmentId),
         );
         if (decision.fallback !== fallbackThreads.has(thread.id)) {
           if (decision.fallback) fallbackThreads.add(thread.id);
@@ -188,6 +207,11 @@ export default function plugin(bb: BbPluginApi) {
           afterSeq: report.cursor,
           limit: 50,
         });
+        const project = events.length
+          ? await localProject(
+              (await bb.sdk.threads.get({ threadId: id })).environmentId,
+            )
+          : undefined;
         for (const row of events) {
           if (disposed) return false;
           try {
@@ -198,6 +222,8 @@ export default function plugin(bb: BbPluginApi) {
                 config.auditMode,
                 config.auditFallback,
                 config.keepStrong,
+                false,
+                project,
               );
               if (decision.fallback)
                 report.fallbacks = (report.fallbacks ?? 0) + 1;

@@ -1,9 +1,11 @@
 mod daemon;
 mod domain;
 mod git;
+mod gitleaks;
 mod hooks;
 mod scanner;
 mod setup;
+mod tuning;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use domain::{Decision, decide};
@@ -117,10 +119,11 @@ fn run() -> Result<u8, ()> {
     match Cli::parse().command {
         Action::Scan { detector } => {
             let text = input()?;
+            let scanner = Scanner::context()?;
             let hits = match detector {
-                None => Scanner::load()?.scan(&text, false)?,
-                Some(Detector::Rules) => Scanner::default().scan(&text, false)?,
-                Some(Detector::Model) => Scanner::load()?.model(&text)?,
+                None => scanner.scan(&text, false)?,
+                Some(Detector::Rules) => scanner.rules(&text)?,
+                Some(Detector::Model) => scanner.model(&text)?,
             };
             println!(
                 "{}",

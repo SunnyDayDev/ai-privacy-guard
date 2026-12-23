@@ -19,7 +19,7 @@ fn check(data: &Value, event: &str) -> Result<Option<&'static str>, ()> {
         Value::String(s) => s.clone(),
         _ => v.to_string(),
     };
-    let scanner = Scanner::load()?;
+    let scanner = Scanner::context()?;
     let mut hits = scanner.scan(&text, false)?;
     // JSON strings may escape newlines and quotes that are part of a credential.
     if hits.is_empty() && !v.is_string() {

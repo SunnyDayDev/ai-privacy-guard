@@ -80,12 +80,17 @@ export function execute(
   });
 }
 export type Finding = z.infer<typeof reply>["findings"][number];
-async function inspect(text: string, detector: Detector, interactive: boolean) {
+async function inspect(
+  text: string,
+  detector: Detector,
+  interactive: boolean,
+  cwd: string,
+) {
   const args =
     detector === "configured" ? ["scan"] : ["scan", "--detector", detector];
   const timeout = interactive ? (detector === "model" ? 2000 : 1200) : 8000;
   if (Buffer.byteLength(text) > 524288) throw new Error("Limit");
-  const { code, body } = await execute(args, text, homedir(), timeout);
+  const { code, body } = await execute(args, text, cwd, timeout);
   const r = reply.parse(body);
   const bytes = Buffer.from(text);
   if (
@@ -109,9 +114,10 @@ export function inspectText(
   fallback: string,
   keepStrong: boolean,
   interactive = false,
+  cwd = "/",
 ) {
   return evaluate(mode, fallback, keepStrong, (detector) =>
-    inspect(text, detector, interactive),
+    inspect(text, detector, interactive, cwd),
   );
 }
 

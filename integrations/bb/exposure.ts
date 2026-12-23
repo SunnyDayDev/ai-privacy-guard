@@ -70,6 +70,16 @@ export function eventView(event: Event) {
           /^(id|threadId|turnId|requestId|itemId|base64|imageData)$/i.test(key)
         )
           continue;
+        // Preserve byte positions for existing dismissals and event links.
+        if (
+          value === event.data &&
+          key === "providerThreadId" &&
+          typeof child === "string" &&
+          /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(child)
+        ) {
+          add(" ".repeat(child.length), source);
+          continue;
+        }
         if (
           /(password|token|key|secret)$/i.test(key) &&
           typeof child === "string"

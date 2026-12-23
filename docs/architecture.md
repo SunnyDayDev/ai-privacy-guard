@@ -45,12 +45,32 @@ Git inspection compares immutable trees and maps added lines back to blob
 line numbers. The detector input omits prior context, with blank lines
 between unrelated hunks. The Git adapter resolves personal policy by
 worktree root, then reads the tracked policy from the inspected tree.
-The shared schema accepts only `git.weak`. Snapshot mode applies the stricter
-setting unless the user trusted that exact blob in the clone's Git configuration.
+The shared schema accepts `git.weak`, ignore lists, detector profiles and
+declarative Gitleaks rules.
+Snapshot mode applies the stricter weak setting and keeps personal tuning
+unless the user trusted that exact blob in the clone's Git configuration.
 Explicit worktree mode reads the regular root file without following symlinks
 and lets the current setting win. The source selector lives exclusively in
 personal configuration. Weak signals are classified by worker source,
 category and rule identifier, independent of file extension.
+
+Interactive inspection at a Git root uses the indexed policy with the same
+trust rules. BB resolves ready primary-host environments on the server
+and masks provider UUID metadata in its own event adapter. No message
+text crosses a host RPC for policy lookup. Detector profiles govern
+processing of validated worker results and arguments to Gitleaks. They
+leave worker v1 transport profiles and BB mode selection independent.
+Ignore matching is confined to individual eligible byte ranges. Git review
+identity binds the personal ignore configuration, selected profiles and
+shared policy file ID plus effective Gitleaks rules without storing
+expressions in the review store.
+
+The Gitleaks adapter passes validated rule IDs to the native selector.
+For custom rules and scoped exceptions it serializes a narrow TOML schema
+into a private temporary file and keeps the file alive for the subprocess.
+No input text is written there. Native allowlists run before the aggregate
+Gitleaks exit status. An unsupported version or configuration failure leaves
+inspection incomplete. An explicitly restricted rule list reduces coverage.
 
 ### Git approval lifecycle
 
