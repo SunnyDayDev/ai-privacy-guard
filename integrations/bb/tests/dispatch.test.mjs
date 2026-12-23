@@ -82,7 +82,9 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
       harness.realtimeSignals,
     ]).includes(fixture),
   );
-  assert.deepEqual(await harness.callRpc("counts", { ids: ["t"] }), { t: 2 });
+  assert.deepEqual(await harness.callRpc("counts", { ids: ["t"] }), {
+    t: { unique: 2, repeats: 0, failures: 0, incomplete: false },
+  });
 });
 
 test("project setup uses the host and rejects stale paths", async (t) => {
@@ -269,13 +271,23 @@ test("one-shot user submission, event scope, dismissal and restore", async (t) =
     result.issues.map((i) => !!i.suppressed),
     [true, false, false],
   );
-  assert.equal((await counts())[id], 2);
+  assert.deepEqual((await counts())[id], {
+    unique: 1,
+    repeats: 1,
+    failures: 0,
+    incomplete: false,
+  });
   const keys = result.issues.slice(1).map(issueKey);
   await harness.callRpc("suppress", { id, keys, hidden: true });
   assert.deepEqual(await counts(), {});
   assert.equal((await report()).issues.filter((i) => i.suppressed).length, 3);
   await harness.callRpc("suppress", { id, keys: [keys[0]], hidden: false });
-  assert.equal((await counts())[id], 1);
+  assert.deepEqual((await counts())[id], {
+    unique: 1,
+    repeats: 0,
+    failures: 0,
+    incomplete: false,
+  });
   assert.equal((await send()).action, "reject");
   assert(!JSON.stringify(await report()).includes(text));
   await assert.rejects(
@@ -338,4 +350,123 @@ test("project hook status accepts a CLI with or without a daemon", async () => {
     hooks,
   );
   assert(!hookStatus.safeParse({ ...hooks, claude: "running" }).success);
+});
+
+test("audit groups UTF-8 values across events and keeps failures separate", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const { issueKey } = await import("../exposure.ts");
+  const id = "audit";
+  const value = "пример" + "Only123";
+  const other = value.toUpperCase();
+  const events = [];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    settings: { enabled: true },
+    sdk: {
+      threads: {
+        events: {
+          list: async ({ afterSeq }) => events.filter((e) => e.seq > afterSeq),
+        },
+      },
+    },
+  });
+  plugin(bb);
+  t.after(() => harness.lifecycle.dispose());
+  async function add(text) {
+    const seq = events.length + 1;
+    events.push({
+      id: "e" + seq,
+      seq,
+      type: "item/completed",
+      data: { result: text },
+    });
+    const result = await harness.emitThreadEvent("experimental_thread.events", {
+      thread: { id },
+      sequence: seq,
+    });
+    assert.deepEqual(result.errors, []);
+  }
+  const counts = async () =>
+    (await harness.callRpc("counts", { ids: [id] }))[id];
+  await add('🔍 TOKEN="' + value + '"\nPASSWORD=' + other);
+  await add("SECRET=" + value + "\nTOKEN=" + value);
+  await add("x".repeat(524289));
+  const { issues } = await harness.callRpc("report", { id });
+  assert.equal(issues.length, 5);
+  assert.deepEqual(await counts(), {
+    unique: 2,
+    repeats: 2,
+    failures: 1,
+    incomplete: false,
+  });
+  assert.equal(typeof issues[0].group, "number");
+  assert.notEqual(issues[0].group, issues[1].group);
+  assert.equal(issues[0].group, issues[2].group);
+  assert.equal(issues[2].group, issues[3].group);
+  assert.equal(issues[4].group, undefined);
+  const stored = await bb.storage.kv.get("thread:" + id);
+  assert(stored.issues[0].tag);
+  assert(!issues.some((issue) => "tag" in issue));
+  assert(!JSON.stringify(issues).includes(stored.issues[0].tag));
+  const metadata = JSON.stringify([
+    stored,
+    issues,
+    harness.logEntries,
+    harness.realtimeSignals,
+  ]);
+  assert(!metadata.includes(value) && !metadata.includes(other));
+  await harness.callRpc("suppress", {
+    id,
+    keys: [issueKey(issues[2])],
+    hidden: true,
+  });
+  assert.deepEqual(await counts(), {
+    unique: 2,
+    repeats: 1,
+    failures: 1,
+    incomplete: false,
+  });
+  // A provider token in an assignment triggers both the specific and generic rules.
+  await add('TOKEN="ghp_' + "X".repeat(24) + '"');
+  assert.deepEqual(await counts(), {
+    unique: 3,
+    repeats: 1,
+    failures: 1,
+    incomplete: false,
+  });
+  const previous = await bb.storage.kv.get("thread:" + id);
+  previous.issues[0].tag = "previous." + previous.issues[0].tag.split(".")[1];
+  await bb.storage.kv.set("thread:" + id, previous);
+  assert.equal((await counts()).needsRescan, true);
+  const before = harness.realtimeSignals.length;
+  await harness.callRpc("rescan", { id });
+  for (let i = 0; i < 200 && harness.realtimeSignals.length === before; i++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(await counts(), {
+    unique: 3,
+    repeats: 1,
+    failures: 1,
+    incomplete: false,
+  });
+});
+
+test("old and mixed reports ask for a rescan instead of claiming uniqueness", async () => {
+  const { groupIssues, describeCounts } = await import("../exposure.ts");
+  const old = { seq: 1, kind: "token" };
+  const first = { seq: 2, kind: "token", group: 0, generation: 0 };
+  const second = { seq: 3, kind: "token", group: 1, generation: 1 };
+  for (const issues of [
+    [old, first],
+    [first, second],
+  ]) {
+    const { counts, groups } = groupIssues(issues);
+    assert.equal(groups.length, 2);
+    assert.match(describeCounts(counts), /rescan/i);
+    assert.doesNotMatch(describeCounts(counts), /unique/);
+  }
+  assert.equal(
+    describeCounts(groupIssues([{ seq: 4, kind: "incomplete" }]).counts),
+    "1 failed",
+  );
+  assert.equal(describeCounts(groupIssues([], true).counts), "scan incomplete");
 });

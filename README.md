@@ -277,12 +277,27 @@ Use a trusted local server. **BB Secrets** can write credentials privately.
 The guard checks visible data and does not reopen a destination file.
 
 The audit checks recorded turn starts, completed items, errors and turn diffs.
-It stores a cursor and up to 200 recent matches per thread with categories,
-event identifiers, source labels and positions. Lines refer to individual
-text fields within the recorded event. Open **Details** for a possible field
-name and **Reveal for 10s** to see a single match. This reads the original
-event in your BB session. Values stay out of plugin storage and RPC.
-Re-scan older reports once for locations. A missing event or a match spanning
+It stores a cursor and up to 200 recent flags per thread with categories,
+event identifiers, source labels, positions and keyed comparison tags.
+The header separates unique matches from repeats. For example, three
+occurrences of one value show as **1 unique · 2 repeats**. Click **×3**
+in Review to expand the group and inspect or dismiss individual occurrences.
+The group stays open as new matches arrive while at least one previous
+occurrence remains in the report.
+Active and suppressed matches are grouped separately. Inspection failures
+have their own count.
+
+Grouping compares exact, case-sensitive matches across fields in the same
+thread. It ignores enclosing quotes from the assignment rule and counts
+duplicate detections at one position once. Private key headers stay separate
+because the header alone cannot identify a key. The comparison key lives
+only in memory. Use **Scan session history** to group older reports or to
+compare matches from before and after a plugin restart.
+
+Lines refer to individual text fields within the recorded event.
+Open **Details** for a possible field name and **Reveal for 10s** to see
+a single match. This reads the original event in your BB session. Values
+stay out of plugin storage and RPC. A missing event or a match spanning
 fields may prevent display. An incomplete flag means inspection failed.
 The plugin cannot determine exactly what a provider saw.
 
@@ -327,11 +342,13 @@ The plugin matches the exact text of a recorded user field for two minutes
 in memory. A restart, a split message or rewritten text can require manual
 dismissal. No credential allowlist is kept.
 
-In **Privacy → Review**, choose **Not a secret** for one finding or **Dismiss
-all** for the current list. Hidden findings stay in **Suppressed** without
-alerts or counts. **Restore** reverses the decision. Up to 1,000 dismissal
-keys per thread survive rescans of the same findings. New locations or
-changed categories are reviewed independently.
+In **Privacy → Review**, **Mark all as not secret (3)** dismisses all three
+occurrences in a collapsed group. Expand the group to use **Not a secret**
+on one occurrence. **Dismiss all** applies to the whole active list.
+Hidden findings stay in **Suppressed** without alerts or counts. Use
+**Restore all (3)** for the group or **Restore** for one occurrence.
+Up to 1,000 dismissal keys per thread survive rescans of the same findings.
+New locations or changed categories are reviewed independently.
 
 ## Optional detectors
 

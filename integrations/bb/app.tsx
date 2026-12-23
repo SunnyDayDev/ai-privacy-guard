@@ -9,10 +9,19 @@ import {
   useSettings,
 } from "@get-bb/plugin-sdk/app";
 import { modes } from "./policy.ts";
-import { issueKey, matchInEvent, type Location } from "./exposure.ts";
+import {
+  activeCounts,
+  groupIssues,
+  describeCounts,
+  issueKey,
+  matchInEvent,
+  type Location,
+} from "./exposure.ts";
 import type {
   rpc,
   Report,
+  Counts,
+  Issue,
   Inbox,
   GitReviews,
   GitReviewAction,
@@ -92,8 +101,9 @@ function Alert({ threadId, environment }: ThreadProps) {
     panel = experimental_useAppPanel();
   const { inbox } = useInbox(environment?.id, false);
   const pending = inbox?.reviews.filter((r) => !r.approved) ?? [];
-  const count = report?.issues.filter((i) => !i.suppressed).length ?? 0;
-  if (!pending.length && !count && !report?.incomplete) return null;
+  const counts = report && activeCounts(report);
+  const summary = counts && describeCounts(counts);
+  if (!pending.length && !summary) return null;
   return (
     <div className="apg">
       {pending.length > 0 && (
@@ -105,10 +115,9 @@ function Alert({ threadId, environment }: ThreadProps) {
           →
         </button>
       )}
-      {report && (count > 0 || report.incomplete) && (
+      {summary && (
         <button className="alert" onClick={() => panel.openTab({ tab })}>
-          ⚠ Privacy · {count} flags{" "}
-          {report.incomplete ? " · scan incomplete" : ""} →
+          ⚠ Privacy · {summary} →
         </button>
       )}
     </div>
@@ -493,10 +502,101 @@ function Details({
   );
 }
 
+function reviewAction({ suppressed, kind }: Issue, count: number) {
+  if (count > 1)
+    return `${suppressed ? "Restore all" : "Mark all as not secret"} (${count})`;
+  if (suppressed) return "Restore";
+  return kind === "incomplete" ? "Dismiss" : "Not a secret";
+}
+
+function ExposureGroup({
+  threadId,
+  group,
+  change,
+}: {
+  threadId: string;
+  group: Issue[];
+  change: (keys: string[], hidden: boolean) => void;
+}) {
+  const navigate = useBbNavigate();
+  const [expanded, toggle] = useState(false);
+  const collapsed = !expanded && group.length > 1;
+  return (
+    <div className="finding">
+      {(collapsed ? group.slice(0, 1) : group).map((issue, index) => {
+        const { seq, kind, location, suppressed } = issue;
+        const targets = collapsed ? group : [issue];
+        return (
+          <div key={issueKey(issue)}>
+            <div className="occurrence">
+              <button
+                className="issue"
+                onClick={() => navigate.toThread(threadId, { messageSeq: seq })}
+              >
+                <b>
+                  {kind === "incomplete"
+                    ? "Inspection failed"
+                    : kind.replaceAll("_", " ")}
+                </b>
+                <span>#{seq} ↗</span>
+              </button>
+              {index === 0 && group.length > 1 && (
+                <button
+                  className="multiplicity"
+                  aria-expanded={expanded}
+                  aria-label={`${expanded ? "Collapse" : "Show"} ${group.length} occurrences`}
+                  onClick={() => toggle(!expanded)}
+                >
+                  ×{group.length}
+                </button>
+              )}
+            </div>
+            {location ? (
+              <Details threadId={threadId} seq={seq} location={location} />
+            ) : (
+              kind !== "incomplete" && (
+                <small>Scan history again for details.</small>
+              )
+            )}
+            <button
+              className="dismiss"
+              onClick={() => change(targets.map(issueKey), !suppressed)}
+            >
+              {reviewAction(issue, targets.length)}
+            </button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// Report group numbers can change when old issues expire. Reuse a card
+// while any of its occurrences survives, even if the newest one changes.
+function useGroupKeys(groups: Issue[][]) {
+  const previous = useRef({ members: new Map<string, number>(), next: 0 });
+  const members = new Map<string, number>();
+  const used = new Set<number>();
+  let { next } = previous.current;
+  const keys = groups.map((group) => {
+    const ids = group.map(issueKey);
+    const existing = ids
+      .map((id) => previous.current.members.get(id))
+      .find((key) => key !== undefined && !used.has(key));
+    const key = existing ?? next++;
+    used.add(key);
+    for (const id of ids) members.set(id, key);
+    return key;
+  });
+  React.useLayoutEffect(() => {
+    previous.current = { members, next };
+  });
+  return keys;
+}
+
 function Panel({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
-    navigate = useBbNavigate(),
     { values } = useSettings();
   const [projects, show] = useState(false),
     [notice, setNotice] = useState("");
@@ -504,6 +604,8 @@ function Panel({ threadId, environment }: ThreadProps) {
   const [suppressed, toggle] = useState(false);
   const active = report?.issues.filter((i) => !i.suppressed) ?? [];
   const hidden = report?.issues.filter((i) => i.suppressed) ?? [];
+  const visible = groupIssues(suppressed ? hidden : active);
+  const groupKeys = useGroupKeys(visible.groups);
   const modeName = (key: string) =>
     modes[String(values?.[key] ?? "configured")];
   const change = (keys: string[], hidden: boolean) => {
@@ -592,55 +694,20 @@ function Panel({ threadId, environment }: ThreadProps) {
               </button>
             )}
           </div>
-          {(suppressed ? hidden : active)
-            .slice()
-            .reverse()
-            .map(({ seq, kind, location }) => (
-              <div
-                className="finding"
-                key={[
-                  threadId,
-                  seq,
-                  kind,
-                  location?.eventId,
-                  location?.start,
-                  location?.end,
-                ].join(":")}
-              >
-                <button
-                  className="issue"
-                  onClick={() =>
-                    navigate.toThread(threadId, { messageSeq: seq })
-                  }
-                >
-                  <b>
-                    {kind === "incomplete"
-                      ? "Inspection failed"
-                      : kind.replaceAll("_", " ")}
-                  </b>
-                  <span>#{seq} ↗</span>
-                </button>
-                {location ? (
-                  <Details threadId={threadId} seq={seq} location={location} />
-                ) : (
-                  kind !== "incomplete" && (
-                    <small>Scan history again for details.</small>
-                  )
-                )}
-                <button
-                  className="dismiss"
-                  onClick={() =>
-                    change([issueKey({ seq, kind, location })], !suppressed)
-                  }
-                >
-                  {suppressed
-                    ? "Restore"
-                    : kind === "incomplete"
-                      ? "Dismiss"
-                      : "Not a secret"}
-                </button>
-              </div>
-            ))}
+          {visible.groups.length > 0 && <p>{describeCounts(visible.counts)}</p>}
+          {visible.counts.needsRescan && (
+            <p>
+              Use Scan session history to compare older matches with new ones.
+            </p>
+          )}
+          {visible.groups.map((group, index) => (
+            <ExposureGroup
+              key={JSON.stringify([threadId, suppressed, groupKeys[index]])}
+              threadId={threadId}
+              group={group}
+              change={change}
+            />
+          ))}
           <p>
             Up to 200 recent flags. Opening an event may reveal the original
             value. Rotate exposed credentials.
@@ -652,7 +719,7 @@ function Panel({ threadId, environment }: ThreadProps) {
 }
 function useCounts({ threads }: ExperimentalThreadRowMetadataDataInput) {
   const client = useRpc<typeof rpc>();
-  const [counts, set] = useState<Record<string, number>>({});
+  const [counts, set] = useState<Record<string, Counts>>({});
   const keys = JSON.stringify(threads.map((t) => t.id));
   const load = useCallback(() => {
     client
@@ -688,14 +755,20 @@ export default definePluginApp((app) => {
     layout: "padded",
   });
   app.slots.experimental_threadHeaderRow({ id: "exposure", component: Alert });
-  app.slots.experimental_threadRowMetadata<Record<string, number>>({
+  app.slots.experimental_threadRowMetadata<Record<string, Counts>>({
     id: "risk",
     useData: useCounts,
-    component: ({ thread, data }) =>
-      data[thread.id] ? (
-        <span title="Review privacy flags" style={{ color: "#d68a27" }}>
-          ⚠ {data[thread.id]}
+    component: ({ thread, data }) => {
+      const counts = data[thread.id];
+      if (!counts) return null;
+      const label = "Privacy · " + describeCounts(counts);
+      return (
+        <span title={label} aria-label={label} style={{ color: "#d68a27" }}>
+          ⚠ {counts.unique || ""}
+          {counts.repeats > 0 && ` +${counts.repeats}`}
+          {(counts.failures > 0 || counts.incomplete) && " !"}
         </span>
-      ) : null,
+      );
+    },
   });
 });

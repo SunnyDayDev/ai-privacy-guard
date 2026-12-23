@@ -1,10 +1,20 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { rpc, hostContract, type Report } from "./contract.ts";
+import {
+  rpc,
+  hostContract,
+  type Report,
+  type Issue,
+  type Counts,
+} from "./contract.ts";
 import { inspectText, rejection } from "./guard.ts";
-import { eventView, locate, issueKey } from "./exposure.ts";
+import { eventView, locate, issueKey, activeCounts } from "./exposure.ts";
 
 import { fallbacks, modes } from "./policy.ts";
-import { Receipts } from "./review.ts";
+import { createGrouper, Receipts } from "./review.ts";
+
+type StoredReport = Omit<Report, "issues"> & {
+  issues: (Omit<Issue, "group" | "generation"> & { tag?: string })[];
+};
 
 function choice(
   label: string,
@@ -45,8 +55,9 @@ export default function plugin(bb: BbPluginApi) {
   });
   const host = bb.hosts.experimental_client({ contract: hostContract });
   const kv = bb.storage.kv;
-  const read = async (id: string): Promise<Report> =>
-    (await kv.get<Report>("thread:" + id)) ?? {
+  const groupMatches = createGrouper();
+  const read = async (id: string): Promise<StoredReport> =>
+    (await kv.get<StoredReport>("thread:" + id)) ?? {
       cursor: 0,
       issues: [],
       incomplete: false,
@@ -69,12 +80,24 @@ export default function plugin(bb: BbPluginApi) {
   }
   async function reportFor(id: string): Promise<Report> {
     const [report, set] = await Promise.all([read(id), hidden(id)]);
+    // Only report-local numbers cross RPC, never server comparison tags.
+    const groups = new Map<string, number>();
+    const generations = new Map<string, number>();
+    function index(map: Map<string, number>, key: string) {
+      if (!map.has(key)) map.set(key, map.size);
+      return map.get(key)!;
+    }
     return {
       ...report,
       dispatchFallback: fallbackThreads.has(id),
-      issues: report.issues.map((i) =>
-        set.has(issueKey(i)) ? { ...i, suppressed: true } : i,
-      ),
+      issues: report.issues.map(({ tag, ...issue }) => ({
+        ...issue,
+        ...(tag && {
+          group: index(groups, tag),
+          generation: index(generations, tag.split(".")[0]),
+        }),
+        suppressed: set.has(issueKey(issue)),
+      })),
     };
   }
   bb.experimental_hooks.on(
@@ -143,7 +166,7 @@ export default function plugin(bb: BbPluginApi) {
       return false;
     }
     active.add(id);
-    let report: Report = { cursor: 0, issues: [], incomplete: true };
+    let report: StoredReport = { cursor: 0, issues: [], incomplete: true };
     try {
       report = reset ? report : await read(id);
       do {
@@ -180,8 +203,13 @@ export default function plugin(bb: BbPluginApi) {
                 report.fallbacks = (report.fallbacks ?? 0) + 1;
               const approved = receipts.match(id, row.seq, row.type, view);
               const muted: string[] = [];
-              for (const hit of decision.hits) {
+              for (const { hit, tag } of groupMatches(
+                id,
+                view.text,
+                decision.hits,
+              )) {
                 const issue = {
+                  ...(tag && { tag }),
                   kind: hit.category,
                   seq: row.seq,
                   location: locate(view, hit),
@@ -280,11 +308,10 @@ export default function plugin(bb: BbPluginApi) {
       return true;
     },
     async counts({ ids }) {
-      const result: Record<string, number> = {};
+      const result: Record<string, Counts> = {};
       for (const id of ids) {
-        const r = await reportFor(id);
-        const count = r.issues.filter((i) => !i.suppressed).length;
-        if (count || r.incomplete) result[id] = count || 1;
+        const counts = activeCounts(await reportFor(id));
+        if (counts) result[id] = counts;
       }
       return result;
     },
