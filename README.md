@@ -14,21 +14,23 @@ macOS or Linux, ARM64 or x86-64. Review [the installer](install.sh) before
 running it. The CLI needs neither Node nor Docker for its built-in rules.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.1.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.2.0/install.sh | sh
 ```
 
-The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.1.0),
+The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.2.0),
 then replaces `~/.local/bin/privacy-guard`. These checks detect download
 corruption. They rely on the integrity of the release account. Binaries
 are not notarized. You can also [build from source](#build-and-test).
 
-If `bb` is available the installer offers the optional plugin. Answering yes
-allows full-trust plugin code to run. To skip the question set
+If `bb` is available the installer offers the matching plugin. Answering yes
+allows full-trust plugin code to run. The installer does not install model
+weights, Docker or Gitleaks. To skip the question set
 `APG_INSTALL_BB=no` on the shell running the installer. No project hooks
 are installed until you choose a folder.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
+privacy-guard --version  # privacy-guard 0.2.0
 # From the root of a trusted Git checkout
 privacy-guard init
 privacy-guard status
@@ -97,7 +99,7 @@ Tested with the BB 0.52 SDK (0.6.255). Install the CLI at
 manage projects. You can add the plugin separately with Git on PATH.
 
 ```sh
-bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.1.0 --plugin ai-privacy-guard
+bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.2.0 --plugin ai-privacy-guard
 ```
 
 1. Open **Privacy → Project hooks** in the thread side panel. Check the
@@ -110,11 +112,12 @@ bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.1.0
    all projects on this BB server. Checks start off to avoid locking users
    out before the executable is installed.
 
-The development plugin checks message text before dispatch with a 1.2 second
-budget. Attachments pass through unchecked, including attachment-only sends.
+When enabled, the plugin checks message text before dispatch. The interactive
+budgets are 1.2 seconds for rules or CLI defaults and 2 seconds for a separate
+model check. Attachments pass through unchecked, including attachment-only sends.
 Review files and images yourself before attaching them. A credential in the
-caption or a failed text inspection still stops dispatch. The v0.1.0 release
-blocks non-text blocks. BB's explicit **Send now** on a
+caption or a failed required text inspection still stops dispatch.
+BB's explicit **Send now** on a
 queued message can skip dispatch hooks. Edited re-sends and compaction also
 have coverage limits. A server-side hook cannot keep text off the BB server.
 Use a trusted local server. **BB Secrets** can write credentials privately.
@@ -130,11 +133,14 @@ Re-scan older reports once for locations. A missing event or a match spanning
 fields may prevent display. An incomplete flag means inspection failed.
 The plugin cannot determine exactly what a provider saw.
 
-#### Detector settings in the development plugin
+#### Detector settings
 
 Open AI Privacy Guard settings in BB. **Before sending** and **Recorded
 events** have independent policies and model failure settings. They apply
 server-wide. Git, agent hooks and mail keep their own configuration.
+For model modes, first [set up the local worker](docs/worker.md) and check
+that `printf 'hello' | privacy-guard scan --detector model` exits successfully
+on the BB server. Keep **CLI defaults** or **Rules only** for a binary-only setup.
 
 | Policy | What counts as a finding |
 |---|---|
@@ -157,8 +163,8 @@ as independent confirmation.
 
 Model failure defaults to stopping dispatch or marking inspection incomplete.
 **Use rules if the model fails** accepts rules-only coverage and shows degraded
-coverage in Review. Required rule failures still stop the check. The model
-budget before sending is two seconds. A slow check can delay other sends.
+coverage in Review. Required rule failures still stop the check.
+A slow check can delay other sends.
 Background model checks share capacity with Git and mail.
 
 To override a false positive, choose **Not a secret · send once** beside

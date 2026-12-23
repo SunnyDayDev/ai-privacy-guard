@@ -6,9 +6,23 @@ Install Python 3.11+, curl, shasum and local Docker with Compose v2.
 Use a trusted local Unix socket. Allow 2 GiB for the worker and space
 for the image and about 1.65 GB of model files.
 
+Clone the version matching the installed CLI, then start the worker.
+
 ```sh
+git clone --branch v0.2.0 --depth 1 https://github.com/SunnyDayDev/ai-privacy-guard.git
+cd ai-privacy-guard
 engine/start
 python3 tests/smoke.py
+```
+
+For BB model modes without changing agent hook defaults, put the client
+on the BB server at the path below. Keep this checkout in place. If that path
+already exists, verify the existing client before changing it.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/bin/privacy-filter" "$HOME/.local/bin/privacy-filter"
+printf 'hello' | "$HOME/.local/bin/privacy-guard" scan --detector model
 ```
 
 The start script verifies pinned SHA-256 values for the tokenizer, INT8
