@@ -1,0 +1,70 @@
+.apg {
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.apg section {
+  padding: 12px 0;
+}
+.apg h3 {
+  font-size: 16px;
+  font-weight: 600;
+}
+.apg p,
+.apg code {
+  display: block;
+  opacity: 0.76;
+  margin: 8px 0;
+  font-size: 12px;
+}
+.apg button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 7px;
+  padding: 5px 9px;
+}
+.apg button:hover,
+.apg button[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.apg button:disabled {
+  opacity: 0.5;
+  cursor: progress;
+}
+.apg .buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.apg .alert,
+.apg .issue {
+  width: 100%;
+  border-color: #d68a2770;
+  background: #d68a2710;
+}
+.apg .issue,
+.apg .line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 6px 0;
+}
+.apg .issue b {
+  text-transform: capitalize;
+}
+.apg .installed {
+  color: #289764;
+}
+.apg .conflict {
+  color: #d68a27;
+}
+.apg article {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 10px;
+}

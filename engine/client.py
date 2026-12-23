@@ -1,0 +1,68 @@
+"""Client boundary. Never relay Docker stderr, arbitrary worker fields or raw input."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from bridge import WIRE_LIMIT
+from protocol import failure, validate, verify
+
+CONTAINER = os.environ.get("AI_PRIVACY_CONTAINER", "ai-privacy-guard-filter")
+
+
+def request(req):
+    validate(req)
+    payload = json.dumps(req, ensure_ascii=False).encode()
+    if len(payload) > WIRE_LIMIT:
+        raise OverflowError()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
+
+    def docker(*args, data=b"", timeout=8):
+        result = subprocess.run(["docker", *args], input=data, capture_output=True,
+                                env=env, timeout=timeout, check=True)
+        return result.stdout
+
+    endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").decode().strip()
+    if not endpoint.startswith("unix:///"):
+        raise OSError()
+    target = ("--host", endpoint)
+    state = docker(*target, "inspect", "--format",
+                   "{{.Id}} {{.HostConfig.NetworkMode}} {{.HostConfig.LogConfig.Type}}",
+                   CONTAINER).decode().split()
+    if state[1:] != ["none", "none"]:
+        raise OSError()
+    response = docker(*target, "exec", "-i", state[0], "python", "bridge.py",
+                      data=payload, timeout=155)
+    answer = json.loads(response)
+    if answer.get("status") == "error" and answer.get("reason") == "limit":
+        raise OverflowError()
+    verify(req, answer)
+    return answer
+
+
+def safe_request(req):
+    try:
+        return request(req)
+    except OverflowError:
+        return failure("limit")
+    except subprocess.TimeoutExpired:
+        return failure("timeout")
+    except (OSError, subprocess.SubprocessError):
+        return failure("unavailable")
+    except Exception:
+        return failure("invalid")
+
+
+def main():
+    try:
+        data = sys.stdin.buffer.read(WIRE_LIMIT + 1)
+        result = safe_request(json.loads(data)) if len(data) <= WIRE_LIMIT else failure("limit")
+    except Exception:
+        result = failure("invalid")
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["status"] == "complete" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

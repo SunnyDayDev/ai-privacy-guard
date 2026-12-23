@@ -1,0 +1,53 @@
+# Local model and v1 protocol
+
+Use the repository checkout for an independent deployment. The model
+is optional for the Rust CLI and required for this JSON interface.
+Install Python 3.11+, curl, shasum and local Docker with Compose v2.
+Use a trusted local Unix socket. Allow 2 GiB for the worker and space
+for the image and about 1.65 GB of model files.
+
+```sh
+engine/start
+python3 tests/smoke.py
+```
+
+The start script verifies pinned SHA-256 values for the tokenizer, INT8
+graph and data from [OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter),
+builds the image and mounts weights read-only. The model is licensed
+separately under Apache 2.0. No API key is needed. The running process
+uses ONNX Runtime CPU with no container network or Docker log driver.
+Initial download and build require network access. The model directory
+is ignored by Git and excluded from the Docker build.
+For an offline host, transfer the image and verified model directory,
+then run `docker compose -f engine/compose.yaml up -d --no-build --wait`.
+
+A compatible running container can be reused by setting
+`AI_PRIVACY_CONTAINER` to its name for `bin/privacy-filter`.
+A compatible external CLI can also be selected by absolute path in the
+Rust configuration. No second inference service is required.
+
+## One JSON request on stdin, one response on stdout
+
+```sh
+echo '{"version":1,"profile":"mail","mode":"redact","items":[{"id":"1","text":"Example <sample@example.org>"}]}' | bin/privacy-filter
+```
+
+Use opaque unique IDs of 1–64 ASCII letters, digits, dots, underscores or
+hyphens. Up to 512 items, 512 KiB of original UTF-8 in total and 4 MiB of
+request JSON. Supported profiles are mail, context and git.
+
+- Require exit code 0, version 1 and complete status for the batch and
+  every item in order. Reject missing IDs, invalid ranges, errors or timeouts.
+- Each finding carries category, rule_id, source, start and end. Offsets
+  are half-open UTF-8 byte positions in the original text, including CRLF.
+  Scan mode returns no text. Redact mode adds redacted_text. Do not log it.
+- The mail profile preserves names and masks common contact information.
+  See [policy.json](../engine/policy.json). Restart after any change.
+  Client and worker verify the policy revision and engine version.
+- Inputs are processed serially with overlapping 1024-token windows.
+  The decoder groups the highest-scoring token labels. It can misclassify
+  spans. The Rust credential policy ignores ordinary URLs and identity fields.
+  Mail redaction has broader coverage and is independent of that policy.
+
+Never forward original content when filtering fails. Treat masked text as
+untrusted input. Keep application-specific restrictions on protected messages.

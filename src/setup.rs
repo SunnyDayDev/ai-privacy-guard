@@ -1,0 +1,184 @@
+use crate::git::git;
+use clap::ValueEnum;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum Target {
+    Git,
+    Codex,
+    Claude,
+}
+
+fn read(path: &Path) -> Result<String, ()> {
+    for p in path.ancestors() {
+        if p.is_symlink() {
+            return Err(());
+        }
+    }
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        _ => Err(()),
+    }
+}
+fn replace(path: &Path, old: &str, new: &str, executable: bool) -> Result<(), ()> {
+    let parent = path.parent().ok_or(())?;
+    fs::create_dir_all(parent).map_err(|_| ())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| ())?;
+    tmp.write_all(new.as_bytes()).map_err(|_| ())?;
+    let mode = fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o777)
+        .unwrap_or(0o600);
+    if executable {
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(mode | 0o700))
+            .map_err(|_| ())?
+    }
+    if read(path)? != old {
+        return Err(());
+    }
+    tmp.persist(path).map_err(|_| ())?;
+    Ok(())
+}
+fn binary() -> Result<String, ()> {
+    let exe = std::env::current_exe().map_err(|_| ())?;
+    if let Some(home) = std::env::var_os("HOME")
+        && PathBuf::from(home).join(".local/bin/privacy-guard") == exe
+    {
+        return Ok(r#""$HOME/.local/bin/privacy-guard""#.to_string());
+    }
+    let raw = exe.to_str().ok_or(())?;
+    if raw.contains(['\n', '\r']) {
+        return Err(());
+    }
+    Ok(format!("'{}'", raw.replace('\'', "'\\''")))
+}
+
+fn agent(host: &str, write: bool) -> Result<bool, ()> {
+    let path = Path::new(if host == "codex" {
+        ".codex/hooks.json"
+    } else {
+        ".claude/settings.local.json"
+    });
+    let old = read(path)?;
+    let mut doc: Value = if old.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&old).map_err(|_| ())?
+    };
+    let hooks = doc
+        .as_object_mut()
+        .ok_or(())?
+        .entry("hooks")
+        .or_insert(json!({}))
+        .as_object_mut()
+        .ok_or(())?;
+    let mut changed = false;
+    for event in ["UserPromptSubmit", "PreToolUse", "PostToolUse"] {
+        let groups = hooks
+            .entry(event)
+            .or_insert(json!([]))
+            .as_array_mut()
+            .ok_or(())?;
+        let command = format!("{} hook {host} {event}", binary()?);
+        let mut handler = json!({"type":"command","command":command,"timeout":20});
+        if host == "claude" {
+            handler["onFailure"] = json!("block")
+        }
+        let group = json!({"hooks":[handler]});
+        if groups.contains(&group) {
+            continue;
+        }
+        let suffix = format!(" hook {host} {event}");
+        groups.retain(|g|!matches!(g["hooks"].as_array(),Some(list) if list.len()==1 && list[0]["command"].as_str().is_some_and(|s|s.ends_with(&suffix) && s.contains("privacy-guard'"))));
+        groups.insert(0, group);
+        changed = true;
+    }
+    if changed && write {
+        replace(
+            path,
+            &old,
+            &(serde_json::to_string_pretty(&doc).map_err(|_| ())? + "\n"),
+            false,
+        )?;
+    }
+    Ok(!changed || write)
+}
+
+fn git_hook(name: &str, stage: &str, write: bool) -> Result<bool, ()> {
+    let cwd = std::env::current_dir().map_err(|_| ())?;
+    if Path::new(git(&["rev-parse", "--show-toplevel"])?.trim_end()) != cwd {
+        return Err(());
+    }
+    let dir = PathBuf::from(git(&["rev-parse", "--git-path", "hooks"])?.trim_end());
+    if dir
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+        || (dir.is_absolute() && !dir.starts_with(&cwd))
+    {
+        return Err(());
+    }
+    let path = dir.join(name);
+    let old = read(&path)?;
+    let managed = format!(
+        "# AI Privacy Guard v1\n{} git {stage} || exit $?\n",
+        binary()?
+    );
+    let executable = fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
+    let body = old.strip_prefix("#!/bin/sh\n").unwrap_or("");
+    if executable && body.starts_with(&managed) {
+        return Ok(true);
+    }
+    if !write {
+        return Ok(false);
+    }
+    if !old.is_empty()
+        && (!old.starts_with("#!/bin/sh\n")
+            || !executable
+            || stage == "push"
+            || old.contains("# AI Privacy Guard"))
+    {
+        return Err(());
+    }
+    replace(&path, &old, &format!("#!/bin/sh\n{managed}{body}"), true)?;
+    Ok(true)
+}
+
+pub fn configure(targets: &[Target]) -> Result<u8, ()> {
+    let mut status = json!({});
+    let mut failed = false;
+    for (name, target) in [
+        ("codex", Target::Codex),
+        ("claude", Target::Claude),
+        ("pre-commit", Target::Git),
+        ("pre-push", Target::Git),
+    ] {
+        let write = targets.contains(&target);
+        let result = match target {
+            Target::Git => git_hook(
+                name,
+                if name == "pre-commit" {
+                    "staged"
+                } else {
+                    "push"
+                },
+                write,
+            ),
+            _ => agent(name, write),
+        };
+        status[name] = json!(match result {
+            Ok(true) => "installed",
+            Ok(false) => "missing",
+            Err(()) => {
+                failed |= write;
+                "conflict"
+            }
+        });
+    }
+    println!("{status}");
+    Ok(if failed { 2 } else { 0 })
+}

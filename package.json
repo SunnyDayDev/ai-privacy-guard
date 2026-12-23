@@ -1,0 +1,17 @@
+{
+  "name": "ai-privacy-guard",
+  "private": true,
+  "devDependencies": {
+    "@fission-ai/openspec": "^2.4.0",
+    "prettier": "^3"
+  },
+  "overrides": {
+    "skills": {
+      "tar": "8.1.10"
+    }
+  },
+  "scripts": {
+    "spec:check": "openspec validate --all --strict --no-interactive",
+    "test": "cargo test && python3 -m unittest discover -s tests && npm --prefix integrations/bb test"
+  }
+}

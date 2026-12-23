@@ -1,0 +1,5 @@
+{
+  "mail": {"PERSON": false, "EMAIL": true, "PHONE": true, "ADDRESS": true, "PRIVATE_DATE": true},
+  "git": {"PERSON": false, "EMAIL": false, "PHONE": false, "ADDRESS": false, "PRIVATE_DATE": false},
+  "context": {"PERSON": false, "EMAIL": false, "PHONE": false, "ADDRESS": false, "PRIVATE_DATE": false}
+}

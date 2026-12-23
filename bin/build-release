@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+mkdir -p target/release-assets
+export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+for target in "$@"; do
+    case "$target" in
+        *linux-musl) linker="-Clinker=rust-lld" ;;
+        *apple-darwin) linker="" ;;
+        *) exit 2 ;;
+    esac
+    RUSTFLAGS="$RUSTFLAGS $linker" cargo build --locked --release --target "$target"
+    cp "target/$target/release/privacy-guard" "target/release-assets/privacy-guard-$target"
+done

@@ -1,0 +1,200 @@
+use crate::domain::{self, Decision, Finding};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
+};
+use wait_timeout::ChildExt;
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scanner {
+    worker: Option<PathBuf>,
+    gitleaks: Option<PathBuf>,
+}
+fn invoke(path: &Path, args: &[&str], data: Vec<u8>, timeout: u64) -> Result<(i32, Vec<u8>), ()> {
+    if !path.is_absolute() {
+        return Err(());
+    }
+    let mut child = Command::new(path)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .current_dir("/")
+        .spawn()
+        .map_err(|_| ())?;
+    let mut sink = child.stdin.take().ok_or(())?;
+    let mut source = child.stdout.take().ok_or(())?.take(4 * 1024 * 1024 + 1);
+    let send = thread::spawn(move || sink.write_all(&data));
+    let read = thread::spawn(move || {
+        let mut b = vec![];
+        source.read_to_end(&mut b).map(|_| b)
+    });
+    let Ok(Some(status)) = child.wait_timeout(Duration::from_secs(timeout)) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    };
+    send.join().map_err(|_| ())?.map_err(|_| ())?;
+    let out = read.join().map_err(|_| ())?.map_err(|_| ())?;
+    if out.len() > 4 * 1024 * 1024 {
+        return Err(());
+    }
+    Ok((status.code().ok_or(())?, out))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    version: u32,
+    status: String,
+    engine_version: String,
+    policy_version: String,
+    items: Vec<Row>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Row {
+    id: String,
+    status: String,
+    findings: Vec<Hit>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hit {
+    category: String,
+    source: String,
+    rule_id: String,
+    start: usize,
+    end: usize,
+}
+
+fn from_worker(bytes: &[u8], text: &str) -> Result<Vec<Finding>, ()> {
+    let b: Batch = serde_json::from_slice(bytes).map_err(|_| ())?;
+    if b.version != 1
+        || b.status != "complete"
+        || b.engine_version != "1.0.0"
+        || b.policy_version.len() != 16
+        || !b.policy_version.bytes().all(|c| c.is_ascii_hexdigit())
+        || b.items.len() != 1
+    {
+        return Err(());
+    }
+    let item = b.items.into_iter().next().ok_or(())?;
+    if item.id != "1" || item.status != "complete" {
+        return Err(());
+    }
+    let mut out = vec![];
+    for h in item.findings {
+        if h.start >= h.end
+            || text.get(h.start..h.end).is_none()
+            || !matches!(h.source.as_str(), "model" | "rule")
+            || h.rule_id.is_empty()
+            || h.rule_id.len() > 64
+        {
+            return Err(());
+        }
+        // The mail profile intentionally includes all URLs and broad entropy matches.
+        // Agent gates enforce credential detections and signed links.
+        let category = match h.category.as_str() {
+            "SECRET" => "model_secret",
+            "PASSWORD" => "password",
+            "TOKEN" => "token",
+            "LICENSE_KEY" => "license_key",
+            "OTP" => "otp",
+            "SECURE_URL" => {
+                let url = text[h.start..h.end].to_ascii_lowercase();
+                if ![
+                    "token=",
+                    "key=",
+                    "sig=",
+                    "signature=",
+                    "secret=",
+                    "password=",
+                ]
+                .iter()
+                .any(|s| url.contains(s))
+                {
+                    continue;
+                }
+                "signed_url"
+            }
+            "EMAIL" | "PERSON" | "PHONE" | "PRIVATE_DATE" | "ADDRESS" | "ACCOUNT_NUMBER"
+            | "DOCUMENT_ID" => continue,
+            _ => return Err(()),
+        };
+        out.push(Finding {
+            category,
+            start: h.start,
+            end: h.end,
+            decision: Decision::Review,
+        });
+    }
+    Ok(out)
+}
+
+impl Scanner {
+    pub fn load() -> Result<Self, ()> {
+        let file = PathBuf::from(std::env::var_os("HOME").ok_or(())?)
+            .join(".config/ai-privacy-guard/config.toml");
+        match std::fs::read_to_string(file) {
+            Ok(raw) => toml::from_str(&raw).map_err(|_| ()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            _ => Err(()),
+        }
+    }
+    pub fn scan(&self, text: &str, git: bool) -> Result<Vec<Finding>, ()> {
+        if text.len() > 512 * 1024 || text.contains('\0') {
+            return Err(());
+        }
+        let mut hits = domain::inspect(text)?;
+        if text.is_empty() {
+            return Ok(hits);
+        }
+        if let Some(path) = &self.worker {
+            let request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
+            let (code, b) = invoke(
+                path,
+                &[],
+                request.to_string().into_bytes(),
+                if git { 170 } else { 6 },
+            )?;
+            if code != 0 {
+                return Err(());
+            }
+            hits.extend(from_worker(&b, text)?);
+        }
+        if git && let Some(path) = &self.gitleaks {
+            match invoke(
+                path,
+                &["stdin", "--no-banner", "--redact", "--exit-code", "42"],
+                text.as_bytes().to_vec(),
+                15,
+            )?
+            .0
+            {
+                0 => (),
+                42 => hits.push(Finding {
+                    category: "gitleaks",
+                    start: 0,
+                    end: text.len(),
+                    decision: Decision::Block,
+                }),
+                _ => return Err(()),
+            }
+        }
+        Ok(hits)
+    }
+}
+
+#[test]
+fn rejects_partial_or_invalid_offsets() {
+    for bad in [br#"{"version":1,"status":"partial"}"#.as_slice(),br#"{"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000","items":[{"status":"complete","id":"1","findings":[{"category":"SECRET","rule_id":"x","source":"model","start":1,"end":2}]}]}"#]{
+ assert!(from_worker(bad,"🔑").is_err());
+ }
+}
