@@ -41,5 +41,50 @@ and results undergo v1 validation before delivery. No payload cache is
 maintained. Requests can exist in process memory while queued or executing.
 Processes under the same account are inside the trust boundary.
 
+Git inspection compares immutable trees and maps added lines back to blob
+line numbers. The detector input omits prior context, with blank lines
+between unrelated hunks. The Git adapter resolves personal policy by
+worktree root, then reads the tracked policy from the inspected tree.
+The shared schema accepts only `git.weak`. Snapshot mode applies the stricter
+setting unless the user trusted that exact blob in the clone's Git configuration.
+Explicit worktree mode reads the regular root file without following symlinks
+and lets the current setting win. The source selector lives exclusively in
+personal configuration. Weak signals are classified by worker source,
+category and rule identifier, independent of file extension.
+
+### Git approval lifecycle
+
+The CLI owns the review state. BB is another client of the same host CLI.
+No review depends on an active editor session or running model daemon.
+An unapproved inspection produces a request per commit and destination.
+Retries run the detectors again. A request identity covers the inspected
+revision, policy, configured detector paths, CLI version and finding locations.
+Commit requests also bind the parent IDs and local branch. Hard blocks
+and incomplete inspections stop before any approvals are consumed.
+
+The approval command checks the recorded tree object, branch and parents.
+A temporary index can disappear as soon as a hook blocks Git. Only the
+retry checks the actual index against the approved snapshot. Reading reviews
+uses the atomically replaced file directly, including in read-only clients.
+BB resolves the visible environment by ID and revalidates its path on
+mutation. Requests belong to the worktree and can surface in several
+threads. The header and panel query visible environments on focus and
+every 15 seconds. The host skips CLI review queries in ordinary repositories
+that have no review store.
+
+For a combined approval the commit gate consumes the reviewed request and
+records an expected commit. Post-commit verifies the tree, parents and
+branch before carrying approval forward to the resulting commit ID.
+The next pre-commit clears an abandoned expectation. A push checks each
+commit against its destination branch and a fingerprint of the push endpoint.
+All matching grants are consumed together before the hook returns success.
+The transport may still fail. No wall clock is involved. An unchanged
+request may remain valid until consumed or explicitly revoked.
+
+The local metadata store uses the worktree Git directory, a private directory
+(0700), a file lock and atomic replacement of a 0600 JSON file. Invalid or
+oversized records fail closed. The 768 KiB limit bounds the review store.
+These controls do not establish human identity. See the [security backlog](backlog.md).
+
 Use short decision records here for irreversible design choices. Use OpenSpec
 for externally observable changes and exercise failure cases in tests.

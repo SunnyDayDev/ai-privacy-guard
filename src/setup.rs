@@ -110,7 +110,7 @@ fn agent(host: &str, write: bool) -> Result<bool, ()> {
     Ok(!changed || write)
 }
 
-fn git_hook(name: &str, stage: &str, write: bool) -> Result<bool, ()> {
+fn git_hook(name: &str, stage: &str, write: bool) -> Result<&'static str, ()> {
     let cwd = std::env::current_dir().map_err(|_| ())?;
     if Path::new(git(&["rev-parse", "--show-toplevel"])?.trim_end()) != cwd {
         return Err(());
@@ -126,11 +126,28 @@ fn git_hook(name: &str, stage: &str, write: bool) -> Result<bool, ()> {
     let path = dir.join(name);
     let old = read(&path)?;
     let exe = binary()?;
-    let managed = format!("# AI Privacy Guard v1\n{exe} git {stage} || exit $?\n");
+    // Git's first push argument can be a URL. Only forward a simple remote
+    // name, and keep it out of the argument list and the chained hook.
+    let remote = if stage == "push" {
+        r#"apg_target=$(printf '%s' "${2-}" | git hash-object --stdin) || exit 1
+case "${1-}" in
+    *[!A-Za-z0-9._-]*) apg_remote='' ;;
+    *) apg_remote=${1-} ;;
+esac
+"#
+    } else {
+        ""
+    };
+    let command = if stage == "push" {
+        format!("APG_PUSH_TARGET=\"$apg_target\" APG_PUSH_REMOTE=\"$apg_remote\" {exe} git push")
+    } else {
+        format!("{exe} git {stage}")
+    };
+    let managed = format!("# AI Privacy Guard v1\n{remote}{command} || exit $?\n");
     let executable = fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0);
     let body = old.strip_prefix("#!/bin/sh\n").unwrap_or("");
     if executable && body.starts_with(&managed) {
-        return Ok(true);
+        return Ok("installed");
     }
     // Both checks need stdin. Git sends text records, never NUL bytes.
     // A sentinel keeps command substitution from stripping final newlines.
@@ -138,16 +155,34 @@ fn git_hook(name: &str, stage: &str, write: bool) -> Result<bool, ()> {
         r#"# AI Privacy Guard v1 (shared stdin)
 apg_refs=$(cat && printf '.') || exit 1
 apg_refs=${{apg_refs%.}}
-printf '%s' "$apg_refs" | {exe} git push || exit $?
+{remote}printf '%s' "$apg_refs" | {command} || exit $?
 printf '%s' "$apg_refs" | (
-unset apg_refs
+unset apg_refs apg_remote apg_target
 "#
     );
     if stage == "push" && executable && body.starts_with(&chain) && body.ends_with("\n)\n") {
-        return Ok(true);
+        return Ok("installed");
+    }
+    if stage == "push" && executable {
+        let legacy = format!("# AI Privacy Guard v1\n{exe} git push || exit $?\n");
+        let legacy_chain = chain
+            .replace(remote, "")
+            .replace(&command, &format!("{exe} git push"))
+            .replace("unset apg_refs apg_remote apg_target", "unset apg_refs");
+        if body == legacy || (body.starts_with(&legacy_chain) && body.ends_with("\n)\n")) {
+            if write {
+                let updated = if body == legacy {
+                    managed
+                } else {
+                    body.replacen(&legacy_chain, &chain, 1)
+                };
+                replace(&path, &old, &format!("#!/bin/sh\n{updated}"), true)?;
+            }
+            return Ok(if write { "installed" } else { "outdated" });
+        }
     }
     if !write {
-        return Ok(false);
+        return Ok("missing");
     }
     if !old.is_empty()
         && (!old.starts_with("#!/bin/sh\n") || !executable || old.contains("# AI Privacy Guard"))
@@ -160,7 +195,7 @@ unset apg_refs
         format!("#!/bin/sh\n{managed}{body}")
     };
     replace(&path, &old, &new, true)?;
-    Ok(true)
+    Ok("installed")
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), ()> {
@@ -189,24 +224,24 @@ pub fn configure(targets: &[Target]) -> Result<u8, ()> {
         ("codex", Target::Codex),
         ("claude", Target::Claude),
         ("pre-commit", Target::Git),
+        ("post-commit", Target::Git),
         ("pre-push", Target::Git),
     ] {
         let write = targets.contains(&target);
         let result = match target {
             Target::Git => git_hook(
                 name,
-                if name == "pre-commit" {
-                    "staged"
-                } else {
-                    "push"
+                match name {
+                    "pre-commit" => "staged",
+                    "post-commit" => "post-commit",
+                    _ => "push",
                 },
                 write,
             ),
-            _ => agent(name, write),
+            _ => agent(name, write).map(|present| if present { "installed" } else { "missing" }),
         };
         status[name] = json!(match result {
-            Ok(true) => "installed",
-            Ok(false) => "missing",
+            Ok(state) => state,
             Err(()) => {
                 failed |= write;
                 "conflict"

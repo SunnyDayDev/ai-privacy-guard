@@ -52,7 +52,54 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 
 ### Requirement: Review staged content
 
-Git MUST check the index and preserve hard prohibitions.
+Git MUST inspect only added and replaced lines from the index or outgoing
+commits. New content remains subject to hard prohibitions.
+
+#### Scenario: Existing content
+
+- **WHEN** a file contains an unchanged credential or is renamed without edits
+- **THEN** the unchanged text is never submitted to any detector
+- **AND** deletions and mode changes alone require no content review
+- **AND** moving a file into a restricted path is still blocked
+
+#### Scenario: Outgoing history
+
+- **WHEN** a push introduces commits
+- **THEN** each commit is checked for additions relative to its parents, including intermediate additions later removed
+- **AND** a new branch excludes history already tracked for the destination remote when known
+- **AND** merge resolutions are inspected only for lines introduced relative to all parents
+
+#### Scenario: Weak Git signals
+
+- **WHEN** only a broad worker heuristic flags an addition
+- **THEN** the default is review
+- **AND** the user can choose report, review or block globally or for an individual project
+- **AND** repository files cannot silently relax the personal policy, suppress stronger findings or override incomplete inspections
+
+#### Scenario: Share a Git policy with the team
+
+- **WHEN** a repository tracks a regular `.ai-privacy-guard.toml` at its root
+- **THEN** by default pre-commit reads the policy in the index and pre-push reads the policy in each outgoing commit
+- **AND** unstaged changes have no effect
+- **AND** only the Git weak-signal setting is allowed
+- **AND** a stricter setting applies immediately
+- **AND** a less strict setting requires explicit local trust in that exact policy blob
+- **AND** invalid, oversized or non-regular policy entries stop inspection without disclosing their contents
+
+#### Scenario: Explicit worktree policy
+
+- **WHEN** the user's global or per-project Git configuration selects the worktree
+- **THEN** both Git checks use the current on-disk policy, including temporary edits
+- **AND** only personal configuration can select this mode
+- **AND** the scanned content still comes from immutable Git objects
+- **AND** invalid files and symlinks stop inspection
+
+#### Scenario: Review and trust a shared policy
+
+- **WHEN** the developer queries the staged policy
+- **THEN** the CLI shows the personal, shared and effective settings and the blob ID
+- **AND** trust for a different blob ID is refused
+- **AND** local trust is revocable and is not included in the repository tree
 
 #### Scenario: Index differs from disk
 
@@ -62,7 +109,38 @@ Git MUST check the index and preserve hard prohibitions.
 #### Scenario: Ambiguous finding
 
 - **WHEN** interactive review is unavailable
-- **THEN** a finding that requires confirmation stops the commit
+- **THEN** an unapproved finding stops the commit and produces a local review request
+
+#### Scenario: Review outside the initiating client
+
+- **WHEN** a terminal, GUI or agent encounters an ambiguous Git finding
+- **THEN** the CLI and BB can list and approve or reject the same local request
+- **AND** a retry repeats inspection and consumes approval only for matching content, policy, findings and operation
+- **AND** hard blocks and incomplete scans cannot be approved
+- **AND** no input text or remote URL is stored
+
+#### Scenario: A client restores its temporary index
+
+- **WHEN** a client restores the index after a blocked commit
+- **THEN** the recorded tree can still be approved while the tree exists and the branch and parents match
+- **AND** listing requests is read-only and approval never stages files
+- **AND** a different tree cannot use the approval
+- **AND** the CLI accepts a unique request ID prefix of at least 12 hexadecimal characters
+
+#### Scenario: Review in the active BB environment
+
+- **WHEN** a visible thread's worktree has a pending Git request
+- **THEN** its header links to Privacy and the panel shows the request and its path above the project list or exposure history
+- **AND** a failed approval preserves the request for retry
+- **AND** other environments with the same project name cannot receive the decision
+
+#### Scenario: Commit and one push
+
+- **WHEN** the reviewer also names the push destination and branch
+- **THEN** post-commit verifies the tree, parents and branch before binding approval to the actual commit ID
+- **AND** only that commit at that destination can reuse approval once, without a time limit
+- **AND** other commits, changed findings and other destinations still require review
+- **AND** approvals are revocable and isolated per worktree
 
 ### Requirement: Independent integrations
 
@@ -75,6 +153,13 @@ Setup MUST be idempotent and preserve unrelated hooks.
 - **AND** unrelated hook entries survive
 - **AND** newly installed handlers follow existing handlers so their trust positions are preserved
 
+#### Scenario: Old managed push hook
+
+- **WHEN** a managed push hook lacks destination metadata
+- **THEN** status identifies the hook as outdated without rewriting it
+- **AND** BB offers an explicit update before a combined approval can be used
+- **AND** the update preserves the existing chained hook
+
 #### Scenario: An existing shell pre-push reads the ref updates
 
 - **WHEN** a managed check accepts the push
@@ -83,7 +168,7 @@ Setup MUST be idempotent and preserve unrelated hooks.
 
 ### Requirement: Scope expensive detectors
 
-A Git-only worker MUST apply to staged and outgoing blobs without affecting interactive scans.
+A Git-only worker MUST apply to staged and outgoing additions without affecting interactive scans.
 
 #### Scenario: Git inference unavailable
 

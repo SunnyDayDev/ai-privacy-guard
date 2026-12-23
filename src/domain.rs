@@ -19,10 +19,10 @@ pub struct Finding {
 pub fn decide(hits: &[Finding]) -> Decision {
     if hits.iter().any(|h| h.decision == Decision::Block) {
         Decision::Block
-    } else if hits.is_empty() {
-        Decision::Allow
-    } else {
+    } else if hits.iter().any(|h| h.decision == Decision::Review) {
         Decision::Review
+    } else {
+        Decision::Allow
     }
 }
 

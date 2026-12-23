@@ -1,9 +1,12 @@
+mod delta;
+pub mod policy;
+pub mod review;
 use crate::{Decision, Scanner, decide};
 use std::{
-    collections::HashSet,
+    collections::BTreeMap,
     fs::OpenOptions,
     io::{BufRead, Write},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 pub fn git(args: &[&str]) -> Result<String, ()> {
@@ -13,6 +16,25 @@ pub fn git(args: &[&str]) -> Result<String, ()> {
     }
     String::from_utf8(output.stdout).map_err(|_| ())
 }
+pub fn digest(data: &[u8]) -> Result<String, ()> {
+    let mut child = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
+    let sent = child.stdin.take().ok_or(())?.write_all(data);
+    let output = child.wait_with_output().map_err(|_| ())?;
+    if !output.status.success() || sent.is_err() {
+        return Err(());
+    }
+    Ok(String::from_utf8(output.stdout)
+        .map_err(|_| ())?
+        .trim()
+        .to_owned())
+}
+
 fn prohibited(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let name = path.rsplit('/').next().unwrap_or("");
@@ -26,28 +48,49 @@ fn prohibited(path: &str) -> bool {
         || path.split('/').any(|p| matches!(p, "secrets" | "backups"))
 }
 
-fn approve(staged: bool) -> bool {
-    let action = if staged { "commit" } else { "push" };
-    let Ok(mut tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
-        return false;
-    };
-    if write!(
-        tty,
-        "Possible credential. Type REVIEWED to allow this {action} once: "
-    )
-    .is_err()
-    {
-        return false;
-    }
-    let mut response = String::new();
-    std::io::BufReader::new(tty)
-        .read_line(&mut response)
-        .is_ok()
-        && response.trim() == "REVIEWED"
+enum Response {
+    Deny,
+    Once,
+    WithPush(String),
 }
 
-fn revisions() -> Result<Vec<String>, ()> {
-    let mut commits = HashSet::new();
+fn approve(staged: bool) -> Response {
+    let Ok(mut tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
+        return Response::Deny;
+    };
+    let prompt = if staged {
+        "Type REVIEWED for this commit or REVIEWED PUSH remote/branch to include one push"
+    } else {
+        "Type REVIEWED for this push"
+    };
+    if writeln!(tty, "{prompt}. Press Enter to stop.").is_err() {
+        return Response::Deny;
+    }
+    let mut response = String::new();
+    if std::io::BufReader::new(tty)
+        .read_line(&mut response)
+        .is_err()
+    {
+        return Response::Deny;
+    }
+    match response.trim() {
+        "REVIEWED" => Response::Once,
+        s if staged && s.starts_with("REVIEWED PUSH ") => {
+            Response::WithPush(s["REVIEWED PUSH ".len()..].to_owned())
+        }
+        _ => Response::Deny,
+    }
+}
+
+type Revisions = BTreeMap<String, Vec<Option<review::Target>>>;
+fn revisions() -> Result<Revisions, ()> {
+    let mut commits = Revisions::new();
+    let name = std::env::var("APG_PUSH_REMOTE").unwrap_or_default();
+    let known = !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        && git(&["remote"])?.lines().any(|r| r == name);
     for line in crate::input()?.lines() {
         let parts: Vec<_> = line.split_whitespace().collect();
         if parts.len() != 4 {
@@ -63,92 +106,145 @@ fn revisions() -> Result<Vec<String>, ()> {
             continue;
         }
         let range = if remote.bytes().all(|c| c == b'0') {
-            local.to_string()
+            local.to_owned()
         } else {
             format!("{remote}..{local}")
         };
-        commits.extend(git(&["rev-list", &range])?.lines().map(str::to_owned));
+        // A branch can share history with other branches of this remote.
+        let list = if known {
+            git(&[
+                "rev-list",
+                &range,
+                "--not",
+                &format!("--remotes={name}/*"),
+                "--",
+            ])?
+        } else {
+            git(&["rev-list", &range, "--"])?
+        };
+        let target = review::Target::from_hook(if known { &name } else { "" }, parts[2])?;
+        for rev in list.lines() {
+            commits
+                .entry(rev.to_owned())
+                .or_default()
+                .push(Some(target.clone()));
+        }
     }
     Ok(commits.into_iter().collect())
 }
 
-pub fn check(stage: &str) -> Result<u8, ()> {
-    let scanner = Scanner::load()?;
-    let staged = stage == "staged";
-    let revisions = match stage {
-        "staged" => vec![git(&["write-tree"])?.trim().to_owned()],
-        "push" => revisions()?,
-        _ => return Err(()),
+pub fn check(staged: bool) -> Result<u8, ()> {
+    let mut scanner = Scanner::load()?;
+    let policy = policy::Local::load(&scanner)?;
+    let revisions = if staged {
+        review::begin_commit()?;
+        BTreeMap::from([(git(&["write-tree"])?.trim().to_owned(), vec![None])])
+    } else {
+        revisions()?
     };
-    let mut seen = HashSet::new();
-    let mut review = false;
-    for rev in &revisions {
-        let names = if staged {
-            git(&[
-                "diff",
-                "--cached",
-                "--no-renames",
-                "--name-only",
-                "--diff-filter=ACMT",
-                "-z",
-            ])?
+    let mut batch = review::Batch::default();
+    let mut warned = false;
+    for (rev, targets) in &revisions {
+        let binding = if staged {
+            Some(review::staged_binding(rev)?)
         } else {
-            git(&[
-                "diff-tree",
-                "--root",
-                "-r",
-                "-m",
-                "--no-commit-id",
-                "--no-renames",
-                "--diff-filter=ACMT",
-                "--name-only",
-                "-z",
-                rev,
-            ])?
+            None
         };
-        for (index, path) in names.split_terminator('\0').enumerate() {
-            if prohibited(path) {
+        let mut findings = Vec::new();
+        let selection = policy.resolve(Some(rev))?;
+        if selection.needs_trust() && !warned {
+            eprintln!(
+                "Privacy Guard kept your stricter personal policy. Inspect the staged policy with 'privacy-guard git policy'."
+            );
+            warned = true;
+        }
+        scanner.set_git_policy(selection.effective);
+        for (index, (path, file)) in delta::changes(rev, staged)?.into_iter().enumerate() {
+            let restricted = prohibited(&path);
+            let lines = if file.new_path && restricted {
+                Default::default()
+            } else {
+                file.additions()?
+            };
+            if restricted && (file.new_path || !lines.is_empty()) {
                 eprintln!(
                     "Privacy Guard blocked a restricted path (entry {}).",
                     index + 1
                 );
                 return Ok(1);
             }
-            let oid = git(&["rev-parse", "--verify", &format!("{rev}:{path}")])?;
-            if !seen.insert(oid.clone()) {
+            if lines.is_empty() {
                 continue;
             }
-            let oid = oid.trim();
-            let size = git(&["cat-file", "-s", oid])?
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| ())?;
-            if size > 512 * 1024 {
-                return Err(());
+            let mut offsets = std::collections::BTreeMap::new();
+            let mut text = String::new();
+            let mut previous = 0;
+            for (line, content) in lines {
+                if previous != 0 && line != previous + 1 {
+                    text.push('\n');
+                }
+                offsets.insert(text.len(), line);
+                text.push_str(&content);
+                previous = line;
             }
-            let text = git(&["cat-file", "blob", oid])?;
             let hits = scanner.scan(&text, true)?;
             let decision = decide(&hits);
-            if decision == Decision::Allow {
-                continue;
-            }
-            for h in hits.iter().take(5) {
-                let line = text[..h.start].bytes().filter(|b| *b == b'\n').count() + 1;
+            for h in hits.iter().filter(|h| h.decision == decision).take(5) {
+                let (_, line) = offsets.range(..=h.start).next_back().ok_or(())?;
+                let severity = match h.decision {
+                    Decision::Allow => "report",
+                    Decision::Review => "review",
+                    Decision::Block => "block",
+                };
                 eprintln!(
-                    "Privacy Guard • {} • blob {:.10} • line {}",
-                    h.category, oid, line
+                    "Privacy Guard • {} • blob {:.10} • line {} • {}",
+                    h.category, file.oid, line, severity
                 );
             }
-            if decision == Decision::Block {
-                return Ok(1);
+            match decision {
+                Decision::Allow => (),
+                Decision::Review => {
+                    for hit in hits.iter().filter(|h| h.decision == Decision::Review) {
+                        let (_, line) = offsets.range(..=hit.start).next_back().ok_or(())?;
+                        findings.push(review::Mark {
+                            category: hit.category.into(),
+                            blob: file.oid.clone(),
+                            line: *line,
+                            start: hit.start,
+                            end: hit.end,
+                        });
+                    }
+                }
+                Decision::Block => return Ok(1),
             }
-            review = true;
+        }
+        if !findings.is_empty() {
+            let context = review::hash(&(
+                env!("CARGO_PKG_VERSION"),
+                &selection,
+                scanner.git_detectors(),
+            ))?;
+            for target in targets {
+                batch.add(
+                    rev,
+                    context.clone(),
+                    binding.clone(),
+                    target.clone(),
+                    findings.clone(),
+                )?;
+            }
+        }
+        if staged
+            && (git(&["write-tree"])?.trim() != rev
+                || Some(review::staged_binding(rev)?) != binding)
+        {
+            return Err(());
         }
     }
-    if review && !approve(staged) {
+    if !batch.finish(staged)? {
         return Ok(1);
     }
-    if staged && git(&["write-tree"])?.trim() != revisions[0] {
+    if staged && !revisions.contains_key(git(&["write-tree"])?.trim()) {
         return Err(());
     }
     Ok(0)

@@ -126,6 +126,45 @@ test("project setup uses the host and rejects stale paths", async (t) => {
   assert.equal(harness.experimental_hostRpcCalls.length, 2);
 });
 
+test("Git inbox selects the current environment and rejects stale actions", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    sdk: {
+      environments: {
+        get: async ({ environmentId }) => ({
+          id: environmentId,
+          path: "/active/demo",
+          status: "ready",
+          hostId: "host",
+        }),
+      },
+    },
+    experimental_callHostRpc: async ({ input }) => {
+      assert.equal(input.path, "/active/demo");
+      return input.action ? [] : { "pre-push": "outdated" };
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  plugin(bb);
+  assert.deepEqual(
+    await harness.callRpc("gitInbox", { id: "current", details: true }),
+    {
+      path: "/active/demo",
+      reviews: [],
+      hooks: { "pre-push": "outdated" },
+    },
+  );
+  await assert.rejects(
+    harness.callRpc("gitReview", {
+      id: "current",
+      path: "/other/demo",
+      action: { kind: "approve", id: "a".repeat(40) },
+    }),
+  );
+  assert.equal(harness.experimental_hostRpcCalls.length, 2);
+});
+
 test("ordered confirmation uses real overlap and explicit fallback", async () => {
   const { evaluate } = await import("../policy.ts");
   const rule = { category: "credential", start: 2, end: 6, decision: "review" };

@@ -37,6 +37,36 @@ test("side panel links directly to the flagged message", async (t) => {
   });
   assert.deepEqual(submission, { experimental_data: "not-secret-once" });
   const changes = [];
+  const decisions = [];
+  const request = {
+    id: "a".repeat(40),
+    revision: "b".repeat(40),
+    approved: false,
+    operation: "commit",
+    target: null,
+    findings: [
+      { category: "token", line: 12, blob: "c".repeat(40), start: 5, end: 9 },
+    ],
+  };
+  const header = renderSlot(
+    app.threadHeaderRows[0],
+    { threadId: "t", projectId: "demo", environment: { id: "current" } },
+    {
+      rpc: {
+        report: () => ({ issues: [], incomplete: false, cursor: 0 }),
+        gitInbox: () => ({
+          path: "/active/demo",
+          reviews: [request],
+          hooks: null,
+        }),
+      },
+    },
+  );
+  try {
+    (await header.findByText(/Git · Review commit/)).click();
+  } finally {
+    header.unmount();
+  }
   const sample = "onlyFor" + "Testing";
   const text = "пример\nDB_PASSWORD=" + sample;
   const row = {
@@ -55,7 +85,7 @@ test("side panel links directly to the flagged message", async (t) => {
   assert.equal(matchInEvent(row, { ...location, start: 0 }), undefined);
   const slot = renderSlot(
     app.tabs[0],
-    { threadId: "t", environment: null },
+    { threadId: "t", environment: { id: "current" } },
     {
       settings: { enabled: true },
       sdk: {
@@ -69,6 +99,39 @@ test("side panel links directly to the flagged message", async (t) => {
         },
       },
       rpc: {
+        gitInbox: ({ id }) => {
+          assert.equal(id, "current");
+          return {
+            path: "/active/demo",
+            reviews: [request],
+            hooks: { "pre-push": "outdated" },
+          };
+        },
+        projects: () => [
+          {
+            id: "local",
+            name: "Local",
+            path: "/demo",
+            hooks: {
+              "pre-commit": "installed",
+              "post-commit": "installed",
+              "pre-push": "installed",
+            },
+          },
+        ],
+        gitReview: ({ id, path, action }) => {
+          if (id === "current") {
+            assert.equal(path, "/active/demo");
+            if (action.kind === "approve") {
+              decisions.push(action);
+              if (decisions.length === 1) throw new Error("failed");
+              return [{ ...request, approved: true }];
+            }
+          }
+          if (action.kind === "list") return [request];
+          decisions.push(action);
+          return [{ ...request, approved: true, target: action.pushTo }];
+        },
         suppress: (args) => {
           changes.push(args);
           return true;
@@ -88,6 +151,16 @@ test("side panel links directly to the flagged message", async (t) => {
     slot.unmount();
     dom.window.close();
   });
+  await slot.findByText("/active/demo");
+  await slot.findByText("Open Project hooks");
+  (await slot.findByText("Allow commit")).click();
+  await slot.findByText(/Could not apply/);
+  (await slot.findByText("Allow commit")).click();
+  await slot.findByText("Revoke");
+  assert.deepEqual(
+    decisions.splice(0),
+    Array(2).fill({ kind: "approve", id: request.id }),
+  );
   (await slot.findByText("credential")).click();
   assert.match(
     JSON.stringify(slot.inspection.navigateCalls),
@@ -110,4 +183,15 @@ test("side panel links directly to the flagged message", async (t) => {
     changes.map((r) => r.hidden),
     [true, false],
   );
+  (await slot.findByText("Project hooks")).click();
+  await slot.findByText("Review commit");
+  const { fireEvent } = await import("@testing-library/react");
+  fireEvent.change(await slot.findByLabelText("Push destination"), {
+    target: { value: "origin/main" },
+  });
+  (await slot.findByText("Allow commit and push")).click();
+  await slot.findByText(/→ origin\/main/);
+  assert.deepEqual(decisions, [
+    { kind: "approve", id: request.id, pushTo: "origin/main" },
+  ]);
 });
