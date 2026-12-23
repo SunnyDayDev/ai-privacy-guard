@@ -83,6 +83,51 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
   assert.equal(first.location.source, "Tool output");
   assert.equal(first.location.line, 2);
   assert.equal(second.location.line, 3);
+  const { findingMention } = await import("../exposure.ts");
+  const mention = findingMention("t", first);
+  const [provider] = harness.registrations.mentionProviders;
+  assert.equal(mention.provider, provider.id);
+  const { context } = await provider.resolve(mention.id);
+  assert.match(context, /@thread:t#msg=21/);
+  assert.ok(context.includes("byte " + first.location.start));
+  assert.ok(context.includes("[SECRET]"));
+  assert.ok(!context.includes("DB_PASSWORD") && !context.includes(fixture));
+  await assert.rejects(provider.resolve(mention.id + "invalid"));
+  const prompt = "🔍 @" + mention.label;
+  const { inspectionView } = await import("../guard.ts");
+  const resource = {
+    kind: "plugin",
+    pluginId: "ai-privacy-guard",
+    itemId: "finding:" + mention.id,
+    label: mention.label,
+  };
+  const { eventView } = await import("../exposure.ts");
+  const input = eventView({
+    type: "client/turn/start",
+    id: "a",
+    data: { text: prompt, mentions: [{ resource }] },
+  });
+  const masked = inspectionView(
+    prompt + "\n" + text,
+    undefined,
+    input.references,
+  );
+  assert.equal(inspectionView(prompt).text, prompt);
+  assert.equal(masked.text.trimEnd().split("\n")[0].trimEnd(), "🔍 [SECRET]");
+  assert.equal(
+    Buffer.byteLength(masked.text),
+    Buffer.byteLength(prompt + "\n" + text),
+  );
+  assert.equal((await dispatch(prompt)).action, "proceed");
+  assert.equal((await dispatch(prompt + "\n" + text)).action, "reject");
+  assert.equal(findingMention("t", { ...first, kind: fixture }), undefined);
+  assert.equal(
+    findingMention("t", {
+      ...first,
+      location: { ...first.location, source: fixture },
+    }),
+    undefined,
+  );
   assert(!JSON.stringify(report).includes("DB_PASSWORD"));
   assert(
     !JSON.stringify([
@@ -365,7 +410,7 @@ test("project hook status accepts a CLI with or without a daemon", async () => {
 test("audit groups UTF-8 values across events and keeps failures separate", async (t) => {
   const { default: plugin } = await import("../server.ts");
   const { issueKey } = await import("../exposure.ts");
-  const id = "audit";
+  const id = "thr_23456789ab";
   const value = "пример" + "Only123";
   const other = value.toUpperCase();
   const events = [];
@@ -383,13 +428,13 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
   });
   plugin(bb);
   t.after(() => harness.lifecycle.dispose());
-  async function add(text) {
+  async function add(text, message = false) {
     const seq = events.length + 1;
     events.push({
       id: "e" + seq,
       seq,
       type: "item/completed",
-      data: { result: text },
+      data: message ? { type: "userMessage", text } : { result: text },
     });
     const result = await harness.emitThreadEvent("experimental_thread.events", {
       thread: { id },
@@ -445,6 +490,28 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
     failures: 1,
     incomplete: false,
   });
+  const { findingMention } = await import("../exposure.ts");
+  const mention = findingMention(id, issues[0]);
+  const beforeMention = await counts();
+  const { context } = await harness.registrations.mentionProviders[0].resolve(
+    mention.id,
+  );
+  const discussion =
+    "Explain @" +
+    mention.label +
+    "\nContext for @" +
+    mention.label +
+    ' (resolved by plugin "ai-privacy-guard"):\n\n' +
+    context;
+  const { inspectionView } = await import("../guard.ts");
+  const masked = inspectionView(discussion);
+  assert.ok(!masked.text.includes(id) && !masked.text.includes(mention.label));
+  assert.equal(masked.text.trim(), "Explain [SECRET]");
+  assert.equal(masked.keep({ start: 8, end: 16 }), false);
+  assert.equal(masked.keep({ start: 0, end: 16 }), true);
+  assert.equal(inspectionView(discussion, []).text, discussion);
+  await add(discussion, true);
+  assert.deepEqual(await counts(), beforeMention);
   const previous = await bb.storage.kv.get("thread:" + id);
   previous.issues[0].tag = "previous." + previous.issues[0].tag.split(".")[1];
   await bb.storage.kv.set("thread:" + id, previous);
@@ -459,6 +526,14 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
     failures: 1,
     incomplete: false,
   });
+  const prefix = "🔍 " + discussion + "\nTOKEN=";
+  await add(prefix + value, true);
+  const latest = (await harness.callRpc("report", { id })).issues.at(-1);
+  assert.equal(
+    latest.location.start,
+    Buffer.byteLength("userMessage\n" + prefix),
+  );
+  assert.equal((await counts()).repeats, 2);
 });
 
 test("old and mixed reports ask for a rescan instead of claiming uniqueness", async () => {

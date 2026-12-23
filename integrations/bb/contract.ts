@@ -1,7 +1,7 @@
-import { locationSchema } from "./exposure.ts";
+import { kinds, locationSchema } from "./exposure.ts";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { states, kinds } from "./guard.ts";
+import { states } from "./guard.ts";
 
 export const operation = z.enum(["status", "codex", "claude", "git"]);
 const objectId = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);

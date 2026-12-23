@@ -9,7 +9,16 @@ import {
   type Counts,
 } from "./contract.ts";
 import { inspectText, rejection } from "./guard.ts";
-import { eventView, locate, issueKey, activeCounts } from "./exposure.ts";
+import {
+  eventView,
+  locate,
+  issueKey,
+  activeCounts,
+  collectReference,
+  findingProvider,
+  findingMention,
+  findingThread,
+} from "./exposure.ts";
 
 import { fallbacks, modes } from "./policy.ts";
 import { createGrouper, Receipts } from "./review.ts";
@@ -64,6 +73,30 @@ export default function plugin(bb: BbPluginApi) {
       issues: [],
       incomplete: false,
     };
+  bb.ui.registerMentionProvider({
+    id: findingProvider,
+    label: "Privacy findings",
+    search: () => [],
+    async resolve(itemId) {
+      // The client may supply any ID. Never use it to fetch event contents.
+      const unavailable = new Error(
+        "Finding unavailable. Refresh Privacy and attach it again.",
+      );
+      const threadId = findingThread(itemId);
+      if (!threadId) throw unavailable;
+      const { issues } = await read(threadId);
+      const issue = issues.find(
+        (row) => findingMention(threadId, row)?.id === itemId,
+      );
+      if (!issue) throw unavailable;
+      const position = issue.location
+        ? `, ${issue.location.source}, line ${issue.location.line}, UTF-8 byte ${issue.location.start}`
+        : "";
+      return {
+        context: `Privacy Guard flagged [SECRET] in @thread:${threadId}#msg=${issue.seq}${position}. Discuss this location without retrieving or repeating the value.`,
+      };
+    },
+  });
   const receipts = new Receipts();
   const fallbackThreads = new Set<string>();
   const hidden = async (id: string) =>
@@ -131,6 +164,11 @@ export default function plugin(bb: BbPluginApi) {
       const text = input.text;
       if (!config.enabled || !text.length) return { action: "proceed" };
       try {
+        const references = new Set<string>();
+        for (const block of input.blocks)
+          if (block.type === "text")
+            for (const mention of block.mentions ?? [])
+              collectReference(references, mention.resource);
         const decision = await inspectText(
           text,
           config.dispatchMode,
@@ -138,6 +176,8 @@ export default function plugin(bb: BbPluginApi) {
           config.keepStrong,
           true,
           await localProject(thread.environmentId),
+          undefined,
+          references,
         );
         if (decision.fallback !== fallbackThreads.has(thread.id)) {
           if (decision.fallback) fallbackThreads.add(thread.id);
@@ -224,6 +264,8 @@ export default function plugin(bb: BbPluginApi) {
                 config.keepStrong,
                 false,
                 project,
+                view.messages,
+                view.references,
               );
               if (decision.fallback)
                 report.fallbacks = (report.fallbacks ?? 0) + 1;

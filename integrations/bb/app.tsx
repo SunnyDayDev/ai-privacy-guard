@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   definePluginApp,
-  experimental_useAppPanel,
+  experimental_useFixedTabTarget,
   useBbNavigate,
   useSdk,
   useRpc,
@@ -10,10 +10,20 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { modes } from "./policy.ts";
 import {
+  startDrag,
+  trackFinding,
+  FindingDropTarget,
+  ExplanationChat,
+  ExplanationDraft,
+  sideChat,
+} from "./chat.tsx";
+import {
   activeCounts,
   groupIssues,
   describeCounts,
   issueKey,
+  findingMention,
+  type FindingMention,
   matchInEvent,
   type Location,
 } from "./exposure.ts";
@@ -29,11 +39,12 @@ import type {
 import type { ExperimentalThreadRowMetadataDataInput } from "@get-bb/plugin-sdk";
 import "./app.css";
 
-const tab = {
-  id: "privacy",
-  context: { kind: "thread" },
-  availability: "fixed",
-} as const;
+import {
+  tab,
+  FindingLinks,
+  usePrivacyPanel,
+  highlightFinding,
+} from "./navigation.tsx";
 function useReport(threadId: string) {
   const client = useRpc<typeof rpc>();
   const [entry, set] = useState<{ id: string; data: Report }>();
@@ -98,7 +109,7 @@ function useInbox(id: string | undefined, details: boolean) {
 }
 function Alert({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
-    panel = experimental_useAppPanel();
+    panel = usePrivacyPanel(threadId);
   const { inbox } = useInbox(environment?.id, false);
   const pending = inbox?.reviews.filter((r) => !r.approved) ?? [];
   const counts = report && activeCounts(report);
@@ -482,7 +493,7 @@ function Details({
         <div className="match">
           <code>{detail.name || "Unnamed match"}</code>
           {detail.value && (
-            <code dir="auto" className="value">
+            <code ref={trackFinding} dir="auto" className="value">
               {detail.value}
             </code>
           )}
@@ -513,24 +524,57 @@ function ExposureGroup({
   threadId,
   group,
   change,
+  explain,
+  target,
+  onLocated,
 }: {
   threadId: string;
   group: Issue[];
+  target?: Issue;
+  onLocated: () => void;
+  explain: (reference: FindingMention) => void;
   change: (keys: string[], hidden: boolean) => void;
 }) {
   const navigate = useBbNavigate();
   const [expanded, toggle] = useState(false);
+  const selected = useRef<HTMLButtonElement>(null);
   const collapsed = !expanded && group.length > 1;
+  const [linked, setLinked] = useState<{ seq: number }>();
+  useEffect(() => {
+    if (!linked) return;
+    const timer = window.setTimeout(() => setLinked(undefined), 1800);
+    return () => window.clearTimeout(timer);
+  }, [linked]);
+  React.useLayoutEffect(() => {
+    if (!target || !selected.current) return;
+    setLinked(
+      collapsed && target !== group[0] ? { seq: target.seq } : undefined,
+    );
+    highlightFinding(selected.current);
+    onLocated();
+  }, [target, collapsed, group, onLocated]);
   return (
     <div className="finding">
       {(collapsed ? group.slice(0, 1) : group).map((issue, index) => {
         const { seq, kind, location, suppressed } = issue;
         const targets = collapsed ? group : [issue];
+        const reference = findingMention(threadId, issue);
         return (
-          <div key={issueKey(issue)}>
+          <div
+            key={issueKey(issue)}
+            ref={trackFinding}
+            onDragStartCapture={(event) => startDrag(event, reference)}
+          >
             <div className="occurrence">
               <button
+                ref={collapsed || issue === target ? selected : undefined}
                 className="issue"
+                draggable={!!reference}
+                title={
+                  reference
+                    ? "Drag to mention the location in chat or click to open the event"
+                    : undefined
+                }
                 onClick={() => navigate.toThread(threadId, { messageSeq: seq })}
               >
                 <b>
@@ -551,6 +595,11 @@ function ExposureGroup({
                 </button>
               )}
             </div>
+            {collapsed && linked && (
+              <small className="conflict" role="status">
+                Linked event #{linked.seq}
+              </small>
+            )}
             {location ? (
               <Details threadId={threadId} seq={seq} location={location} />
             ) : (
@@ -558,12 +607,18 @@ function ExposureGroup({
                 <small>Scan history again for details.</small>
               )
             )}
-            <button
-              className="dismiss"
-              onClick={() => change(targets.map(issueKey), !suppressed)}
-            >
-              {reviewAction(issue, targets.length)}
-            </button>
+            <div className="finding-actions">
+              {reference && (
+                <button onClick={() => explain(reference)}>
+                  Explain in Side Chat
+                </button>
+              )}
+              <button
+                onClick={() => change(targets.map(issueKey), !suppressed)}
+              >
+                {reviewAction(issue, targets.length)}
+              </button>
+            </div>
           </div>
         );
       })}
@@ -595,6 +650,10 @@ function useGroupKeys(groups: Issue[][]) {
 }
 
 function Panel({ threadId, environment }: ThreadProps) {
+  const [draft, setDraft] = useState<{
+    threadId: string;
+    reference: FindingMention;
+  }>();
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
     { values } = useSettings();
@@ -602,6 +661,25 @@ function Panel({ threadId, environment }: ThreadProps) {
     [notice, setNotice] = useState("");
   useRealtime("reports", () => setNotice(""));
   const [suppressed, toggle] = useState(false);
+  const destination = experimental_useFixedTabTarget(tab);
+  const target =
+    destination &&
+    report?.issues.find(
+      (issue) => findingMention(threadId, issue)?.id === destination.target,
+    );
+  React.useLayoutEffect(() => {
+    if (!destination) return;
+    setDraft(undefined);
+    show(false);
+    if (!report) return;
+    if (target) toggle(!!target.suppressed);
+    else {
+      setNotice(
+        "Finding unavailable. Scan session history to refresh the report.",
+      );
+      destination.clear();
+    }
+  }, [report, destination, target]);
   const active = report?.issues.filter((i) => !i.suppressed) ?? [];
   const hidden = report?.issues.filter((i) => i.suppressed) ?? [];
   const visible = groupIssues(suppressed ? hidden : active);
@@ -613,6 +691,15 @@ function Panel({ threadId, environment }: ThreadProps) {
       .call("suppress", { id: threadId, keys, hidden })
       .catch(() => setNotice("Report changed. Try again."));
   };
+  if (draft?.threadId === threadId)
+    return (
+      <ExplanationDraft
+        threadId={threadId}
+        environment={environment}
+        reference={draft.reference}
+        back={() => setDraft(undefined)}
+      />
+    );
   return (
     <div className="apg">
       <div className="buttons">
@@ -635,6 +722,12 @@ function Panel({ threadId, environment }: ThreadProps) {
       ) : (
         <section>
           <h3>Possible exposures</h3>
+          {visible.counts.unique > 0 && (
+            <p>
+              Drag a finding into chat to mention its location or click to open
+              its event.
+            </p>
+          )}
           <p>
             {values?.enabled ? (
               <>
@@ -705,7 +798,10 @@ function Panel({ threadId, environment }: ThreadProps) {
               key={JSON.stringify([threadId, suppressed, groupKeys[index]])}
               threadId={threadId}
               group={group}
+              target={target && group.includes(target) ? target : undefined}
+              onLocated={() => destination?.clear()}
               change={change}
+              explain={(reference) => setDraft({ threadId, reference })}
             />
           ))}
           <p>
@@ -732,9 +828,16 @@ function useCounts({ threads }: ExperimentalThreadRowMetadataDataInput) {
   return counts;
 }
 export default definePluginApp((app) => {
+  app.slots.experimental_appOverlay({
+    id: "finding-links",
+    component: FindingLinks,
+  });
   app.composer.customize({
     id: "review",
     scopes: ["thread", "new-thread"],
+    banners: [
+      { id: "finding-drop", chrome: "bare", component: FindingDropTarget },
+    ],
     sendMenu: [
       {
         id: "not-secret-once",
@@ -753,6 +856,16 @@ export default definePluginApp((app) => {
     icon: "Shield",
     component: Panel,
     layout: "padded",
+  });
+  app.slots.experimental_tab({
+    ...sideChat,
+    title: "Explain a privacy finding",
+    icon: "SideChat",
+    component: ExplanationChat,
+    layout: "flush",
+    run: ({ panel }) => {
+      panel.openTab({ tab });
+    },
   });
   app.slots.experimental_threadHeaderRow({ id: "exposure", component: Alert });
   app.slots.experimental_threadRowMetadata<Record<string, Counts>>({
