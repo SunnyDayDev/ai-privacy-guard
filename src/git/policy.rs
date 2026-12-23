@@ -39,8 +39,7 @@ pub struct Local {
     source: PolicySource,
     personal: Weak,
     trusted_blob: Option<String>,
-    profiles: Profiles,
-    personal_count: usize,
+    profiles: Effective,
     gitleaks_rules: Rules,
 }
 
@@ -156,8 +155,7 @@ impl Local {
             source,
             personal,
             trusted_blob,
-            profiles: scanner.profiles,
-            personal_count: scanner.ignore.len(),
+            profiles: scanner.profiles.personal(&scanner.ignore),
             gitleaks_rules: scanner.gitleaks_rules.clone(),
         })
     }
@@ -174,21 +172,20 @@ impl Local {
             self.source == PolicySource::Snapshot && blob.is_some() && self.trusted_blob == blob;
         let apply = trusted || self.source == PolicySource::Worktree;
         let mut pending_tuning = false;
-        let mut profiles = self.profiles.personal(self.personal_count);
+        let mut profiles = self.profiles.clone();
         let mut shared = None;
         let mut gitleaks_rules = self.gitleaks_rules.clone();
         if let Some(policy) = shared_policy {
             shared = policy.git.map(|p| p.weak);
-            let configured =
-                self.profiles
-                    .resolve(policy.profiles, &policy.ignore, self.personal_count)?;
             if apply {
-                profiles = configured;
+                profiles = profiles.with_project(policy.profiles, &policy.ignore)?;
                 gitleaks_rules.merge(policy.gitleaks_rules)?;
             } else {
+                policy.ignore.compile()?;
                 policy.gitleaks_rules.validate()?;
                 pending_tuning = !policy.gitleaks_rules.is_empty()
-                    || policy.ignore.len() > 0
+                    || policy.ignore.presets.is_some()
+                    || !policy.ignore.regex.is_empty()
                     || policy.profiles.model.is_some()
                     || policy.profiles.gitleaks.is_some();
             }

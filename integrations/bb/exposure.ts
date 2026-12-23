@@ -16,6 +16,32 @@ export const kinds = z.enum([
   "otp",
 ]);
 
+const preset = z.enum([
+  "uuid",
+  "git_hash",
+  "git_short_hash",
+  "git_ref",
+  "checksum",
+  "env_ref_extended",
+  "ci_ref",
+  "template_ref",
+  "placeholder",
+  "docker_digest",
+  "ulid",
+  "env_ref",
+  "redacted",
+  "simple_file_path",
+  "full_file_path",
+  "unix_permissions",
+  "invisible_chars",
+  "file_path", // Reports created before the path presets were split.
+]);
+export const presetLabels = z
+  .array(preset)
+  .min(1)
+  .max(preset.options.length)
+  .refine((names) => new Set(names).size === names.length);
+
 export const locationSchema = z
   .object({
     eventId: z.string().min(1).max(256),

@@ -135,9 +135,20 @@ test("side panel links to the event and drags only a location mention during rev
           issues: [
             { seq: 1, kind: "token", group: 0 },
             { seq: 2, kind: "token", group: 1 },
-            { seq: 3, kind: "credential", group: 0 },
+            {
+              seq: 3,
+              kind: "credential",
+              group: 0,
+              presets: ["git_hash", "checksum"],
+            },
             { seq: 4, kind: "token", group: 0, suppressed: true },
-            { seq: 5, kind: "token", group: 0, suppressed: true },
+            {
+              seq: 5,
+              kind: "token",
+              group: 0,
+              suppressed: true,
+              presets: ["full_file_path"],
+            },
           ],
           cursor: 5,
           incomplete: false,
@@ -153,10 +164,14 @@ test("side panel links to the event and drags only a location mention during rev
     },
   );
   try {
-    (await grouped.findByText("Mark all as not secret (2)")).click();
+    await grouped.findByText("git_hash");
+    grouped.getByText("checksum");
+    assert.equal(grouped.queryByText("full_file_path"), null);
+    grouped.getByText("Mark all as not secret (2)").click();
     grouped.getByText("Not a secret").click();
     grouped.getByText("Suppressed (2)").click();
-    (await grouped.findByText("Restore all (2)")).click();
+    await grouped.findByText("full_file_path");
+    grouped.getByText("Restore all (2)").click();
     grouped.getByText("×2").click();
     (await grouped.findAllByText("Restore"))[1].click();
     assert.deepEqual(groupChanges, [

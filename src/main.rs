@@ -104,6 +104,14 @@ enum Detector {
     Model,
 }
 
+#[derive(serde::Serialize)]
+struct ScanFinding<'a> {
+    #[serde(flatten)]
+    finding: &'a domain::Finding,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    presets: Vec<tuning::Preset>,
+}
+
 fn input() -> Result<String, ()> {
     let mut s = String::new();
     std::io::stdin()
@@ -125,9 +133,23 @@ fn run() -> Result<u8, ()> {
                 Some(Detector::Rules) => scanner.rules(&text)?,
                 Some(Detector::Model) => scanner.model(&text)?,
             };
+            // Opt in so older consumers with a strict JSON schema can still scan.
+            let labels = std::env::var("APG_SHOW_PRESETS").as_deref() == Ok("1");
+            let findings: Vec<_> = hits
+                .iter()
+                .map(|finding| {
+                    let presets = if labels {
+                        let range = finding.value_range(&text);
+                        tuning::matching_presets(&text, range.start, range.end)
+                    } else {
+                        vec![]
+                    };
+                    ScanFinding { finding, presets }
+                })
+                .collect();
             println!(
                 "{}",
-                json!({"status":"complete","decision":decide(&hits),"findings":hits})
+                json!({"status":"complete","decision":decide(&hits),"findings":findings})
             );
             Ok(u8::from(!hits.is_empty()))
         }
