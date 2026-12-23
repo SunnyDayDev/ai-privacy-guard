@@ -13,6 +13,7 @@ use wait_timeout::ChildExt;
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scanner {
+    daemon: Option<toml::Spanned<bool>>,
     worker: Option<PathBuf>,
     git_worker: Option<PathBuf>,
     gitleaks: Option<PathBuf>,
@@ -142,10 +143,47 @@ fn from_worker(bytes: &[u8], text: &str, model_only: bool) -> Result<Vec<Finding
     Ok(out)
 }
 
+pub fn config_dir() -> Result<PathBuf, ()> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or(())?);
+    if !home.is_absolute() {
+        return Err(());
+    }
+    Ok(home.join(".config/ai-privacy-guard"))
+}
+
 impl Scanner {
+    pub fn autostart(&self) -> bool {
+        self.daemon.as_ref().is_some_and(|flag| *flag.get_ref())
+    }
+
+    pub fn with_autostart(raw: &str, enabled: bool) -> Result<String, ()> {
+        let config: Self = toml::from_str(raw).map_err(|_| ())?;
+        let mut updated = raw.to_owned();
+        if let Some(flag) = config.daemon {
+            updated.replace_range(flag.span(), if enabled { "true" } else { "false" });
+        } else if enabled {
+            updated.insert_str(0, "daemon = true\n");
+        }
+        Ok(updated)
+    }
+
+    pub fn daemon_path(&self) -> Result<PathBuf, ()> {
+        if self.worker.is_none()
+            && let Some(path) = &self.git_worker
+        {
+            return Ok(path.clone());
+        }
+        self.worker_path()
+    }
+
+    fn worker_path(&self) -> Result<PathBuf, ()> {
+        if let Some(path) = &self.worker {
+            return Ok(path.clone());
+        }
+        Ok(PathBuf::from(std::env::var_os("HOME").ok_or(())?).join(".local/bin/privacy-filter"))
+    }
     pub fn load() -> Result<Self, ()> {
-        let file = PathBuf::from(std::env::var_os("HOME").ok_or(())?)
-            .join(".config/ai-privacy-guard/config.toml");
+        let file = config_dir()?.join("config.toml");
         match std::fs::read_to_string(file) {
             Ok(raw) => toml::from_str(&raw).map_err(|_| ()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -156,24 +194,24 @@ impl Scanner {
         if text.len() > 512 * 1024 || text.contains('\0') {
             return Err(());
         }
-        let default =
-            PathBuf::from(std::env::var_os("HOME").ok_or(())?).join(".local/bin/privacy-filter");
-        Self::worker_scan(self.worker.as_ref().unwrap_or(&default), text, false, true)
+        self.worker_scan(&self.worker_path()?, text, false, true)
     }
 
     fn worker_scan(
+        &self,
         path: &Path,
         text: &str,
         git: bool,
         model_only: bool,
     ) -> Result<Vec<Finding>, ()> {
         let request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
-        let (code, b) = invoke(
-            path,
-            &[],
-            request.to_string().into_bytes(),
-            if git { 170 } else { 6 },
-        )?;
+        let data = request.to_string().into_bytes();
+        let timeout = if git { 170 } else { 6 };
+        let auto = self.autostart() && path == self.daemon_path()?;
+        if let Some(answer) = crate::daemon::request(path, auto, &data, timeout)? {
+            return from_worker(&answer, text, model_only);
+        }
+        let (code, b) = invoke(path, &[], data, timeout)?;
         if code != 0 {
             return Err(());
         }
@@ -194,7 +232,7 @@ impl Scanner {
             self.worker.as_ref()
         };
         if let Some(path) = worker {
-            hits.extend(Self::worker_scan(path, text, git, false)?);
+            hits.extend(self.worker_scan(path, text, git, false)?);
         }
         if git && let Some(path) = &self.gitleaks {
             match invoke(

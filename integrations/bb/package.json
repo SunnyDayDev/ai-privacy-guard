@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-ai-privacy-guard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Check BB messages locally for credentials before dispatch.",
   "repository": "github:SunnyDayDev/ai-privacy-guard",

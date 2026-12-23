@@ -163,8 +163,27 @@ unset apg_refs
     Ok(true)
 }
 
+pub fn set_autostart(enabled: bool) -> Result<(), ()> {
+    let path = crate::scanner::config_dir()?.join("config.toml");
+    let old = read(&path)?;
+    let new = crate::scanner::Scanner::with_autostart(&old, enabled)?;
+    if old != new {
+        replace(&path, &old, &new, false)?;
+    }
+    Ok(())
+}
+
+pub fn daemon_status() -> Value {
+    let autostart = crate::scanner::Scanner::load().ok().map(|s| s.autostart());
+    json!({"daemon": crate::daemon::state(), "autostart": autostart})
+}
+
 pub fn configure(targets: &[Target]) -> Result<u8, ()> {
-    let mut status = json!({});
+    let mut status = if targets.is_empty() {
+        daemon_status()
+    } else {
+        json!({})
+    };
     let mut failed = false;
     for (name, target) in [
         ("codex", Target::Codex),

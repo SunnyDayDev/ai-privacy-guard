@@ -18,10 +18,15 @@ export const kinds = z.enum([
   "password",
   "otp",
 ]);
-export const states = z.record(
-  z.string(),
-  z.enum(["installed", "missing", "conflict"]),
-);
+const hookState = z.enum(["installed", "missing", "conflict"]);
+export const states = z.record(z.string(), hookState);
+// The CLI also reports per-user state. Only project hooks belong in BB.
+export const hookStatus = z.object({
+  codex: hookState,
+  claude: hookState,
+  "pre-commit": hookState,
+  "pre-push": hookState,
+});
 const reply = z
   .object({
     status: z.literal("complete"),

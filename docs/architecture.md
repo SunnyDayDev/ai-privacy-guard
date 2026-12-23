@@ -26,5 +26,20 @@ A process with the user's filesystem rights can change local policies.
 Offline detection is best effort. It cannot revoke credentials, see an
 entire hosted context or guarantee that another tool did not store input.
 
+The optional daemon is a transport adapter. Rust owns CLI lifecycle and
+worker selection. The trusted Python client owns one long-lived
+`docker exec` stream to a pinned container ID. Each batch still uses the
+existing in-container Unix socket. The adapter checks the local Docker
+endpoint, network mode and log driver on each connection. This trades
+per-request inspection for revalidation on reconnect. A change to a live
+container's environment may go unnoticed until then.
+
+Clients use a user-owned socket in `~/.config/ai-privacy-guard/run` with
+no group or other access. A file lock serializes startup. Control requests
+stay available during inference. Only one batch is in flight on the stream,
+and results undergo v1 validation before delivery. No payload cache is
+maintained. Requests can exist in process memory while queued or executing.
+Processes under the same account are inside the trust boundary.
+
 Use short decision records here for irreversible design choices. Use OpenSpec
 for externally observable changes and exercise failure cases in tests.

@@ -131,3 +131,38 @@ The user MUST be able to override a single inspected submission and suppress or 
 - **WHEN** the user marks a finding as not secret
 - **THEN** it remains in Suppressed across scans and contributes no badge or header alert
 - **AND** restoring it returns it to the active list
+
+### Requirement: Optional persistent model connection
+
+The CLI MUST support a per-user daemon without making a running daemon a
+prerequisite for one-shot checks. Model policy and the v1 response contract
+MUST be identical across transports.
+
+#### Scenario: Explicit lifecycle
+
+- **WHEN** the user starts the daemon twice
+- **THEN** only one local connection to the isolated container is kept
+- **AND** status reports its live state without starting it
+- **AND** stopping or killing it releases the connection without stopping the model
+
+#### Scenario: Opt-in on demand
+
+- **WHEN** automatic startup is configured and a model request arrives
+- **THEN** concurrent callers share the same daemon
+- **AND** rules-only checks never start a daemon
+
+#### Scenario: Configure autostart from the CLI
+
+- **WHEN** the user enables or disables on-demand startup
+- **THEN** the CLI persists the setting without changing the running state
+- **AND** status reports the setting separately from the live daemon state
+- **AND** existing settings and comments are preserved
+- **AND** invalid configuration is never overwritten
+
+#### Scenario: Isolated and bounded transport
+
+- **WHEN** an interactive request and a Git request wait behind a running inspection
+- **THEN** the interactive request has priority
+- **AND** only the matching worker uses the private local socket
+- **AND** a failed transaction never becomes a clean response
+- **AND** every new connection verifies Docker isolation before receiving input

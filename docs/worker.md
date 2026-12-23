@@ -9,7 +9,7 @@ for the image and about 1.65 GB of model files.
 Clone the version matching the installed CLI, then start the worker.
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/SunnyDayDev/ai-privacy-guard.git
+git clone --branch v0.3.0 --depth 1 https://github.com/SunnyDayDev/ai-privacy-guard.git
 cd ai-privacy-guard
 engine/start
 python3 tests/smoke.py
@@ -39,6 +39,33 @@ A compatible running container can be reused by setting
 `AI_PRIVACY_CONTAINER` to its name for `bin/privacy-filter`.
 A compatible external CLI can also be selected by absolute path in the
 Rust configuration. No second inference service is required.
+
+## Persistent connection
+
+Use [the CLI commands](../README.md#optional-persistent-model-connection)
+with the updated host-side `bin/privacy-filter`. A compatible running model
+can stay in place. The v0.2.0 client only supports one-shot checks. Stop the
+daemon before updating the checkout, switching Docker context, changing a
+wrapper or replacing the container. Start it again after the change.
+
+The CLI selects `worker`, then `git_worker` if only Git has a worker, then
+`~/.local/bin/privacy-filter`. The selection controls which worker can
+autostart the daemon. Other worker paths or container overrides use the
+one-shot path. A wrapper must preserve the CLI's environment and execute
+the updated client. Use absolute paths and set any custom container name
+consistently. A third-party v1 executable can continue to run one-shot.
+
+Mail and other direct calls to `bin/privacy-filter` reuse an already
+running connection for the same client and container. They never start a
+daemon on their own. No caller sends input again after a failed transaction.
+An interrupted check, timeout or full queue results in an inspection error.
+The next request can reconnect after verifying isolation again.
+
+The queue holds up to 16 waiting inspections. Context requests take
+priority over mail, then Git. A running inspection completes first, so
+large batches can still cause interactive timeouts. For a strict deadline,
+start the daemon manually before the first check. Status tracks the local
+bridge process and does not run inference or poll Docker.
 
 ## One JSON request on stdin, one response on stdout
 
