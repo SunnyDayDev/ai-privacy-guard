@@ -426,6 +426,45 @@ function Projects({ currentId }: { currentId?: string }) {
     </section>
   );
 }
+type Match = NonNullable<ReturnType<typeof matchInEvent>>;
+
+function RevealedMatch({ match, hide }: { match: Match; hide: () => void }) {
+  const [context, setContext] = useState(false);
+  const highlight = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Wrapped lines can push the match below the visible part of the snippet.
+    const mark = highlight.current;
+    const box = mark?.parentElement;
+    if (mark && box) box.scrollTop = mark.offsetTop - box.clientHeight / 2;
+  }, [context]);
+  return (
+    <>
+      <code
+        key={context ? "context" : "match"}
+        ref={trackFinding}
+        dir="auto"
+        className={context ? "value context" : "value"}
+      >
+        {context ? (
+          <>
+            {match.before}
+            <mark ref={highlight}>{match.value}</mark>
+            {match.after}
+          </>
+        ) : (
+          match.value
+        )}
+      </code>
+      <div className="buttons">
+        <button onClick={hide}>Hide</button>
+        <button aria-expanded={context} onClick={() => setContext(!context)}>
+          {context ? "Скрыть окружение" : "Показать окружение"}
+        </button>
+      </div>
+    </>
+  );
+}
+
 function Details({
   threadId,
   seq,
@@ -436,7 +475,7 @@ function Details({
   location: Location;
 }) {
   const sdk = useSdk();
-  const [detail, setDetail] = useState<{ name?: string; value?: string }>();
+  const [detail, setDetail] = useState<{ name?: string; match?: Match }>();
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const attempt = React.useRef(0);
@@ -446,7 +485,7 @@ function Details({
     setDetail((old) => old && { name: old.name });
   }, []);
   useEffect(() => {
-    if (!busy && !detail?.value) return;
+    if (!busy && !detail?.match) return;
     const timer = setTimeout(hide, 10000);
     window.addEventListener("blur", hide);
     document.addEventListener("visibilitychange", hide);
@@ -455,7 +494,7 @@ function Details({
       window.removeEventListener("blur", hide);
       document.removeEventListener("visibilitychange", hide);
     };
-  }, [hide, busy, detail?.value]);
+  }, [hide, busy, detail?.match]);
   async function load(reveal: boolean) {
     const current = ++attempt.current;
     setBusy(true);
@@ -470,7 +509,7 @@ function Details({
       if (row?.threadId !== threadId || row.seq !== seq) throw new Error();
       const match = matchInEvent(row, location);
       if (!match) throw new Error();
-      setDetail({ name: match.name, value: reveal ? match.value : undefined });
+      setDetail({ name: match.name, match: reveal ? match : undefined });
     } catch {
       if (current === attempt.current) setError(true);
     } finally {
@@ -492,13 +531,8 @@ function Details({
       {detail && (
         <div className="match">
           <code>{detail.name || "Unnamed match"}</code>
-          {detail.value && (
-            <code ref={trackFinding} dir="auto" className="value">
-              {detail.value}
-            </code>
-          )}
-          {detail.value ? (
-            <button onClick={hide}>Hide</button>
+          {detail.match ? (
+            <RevealedMatch match={detail.match} hide={hide} />
           ) : (
             <button disabled={busy} onClick={() => load(true)}>
               Reveal for 10s

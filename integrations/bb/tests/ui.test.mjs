@@ -11,6 +11,21 @@ registerHooks({
       : next(url, ctx);
   },
 });
+test("context stops at field boundaries even for consecutive outputs", async () => {
+  const { eventView, locate, matchInEvent } = await import("../exposure.ts");
+  const row = {
+    id: "fields",
+    type: "item/completed",
+    data: { result: ["unrelated", "prefix\nexample\nsuffix", "unrelated"] },
+  };
+  const view = eventView(row);
+  const start = view.text.indexOf("example");
+  const location = locate(view, { start, end: start + "example".length });
+  const match = matchInEvent(row, location);
+  assert.equal(match.before, "prefix\n");
+  assert.equal(match.after, "\nsuffix");
+});
+
 async function setup(t) {
   const dom = new JSDOM("<!doctype html><body></body>", {
     url: "http://localhost",
@@ -235,8 +250,11 @@ test("side panel links to the event and drags only a location mention during rev
   } finally {
     header.unmount();
   }
-  const sample = "onlyFor" + "Testing";
-  const text = "пример\nDB_PASSWORD=" + sample;
+  const sample = "onlyFor" + "Testing🔒";
+  const before = "пример\n\nDB_PASSWORD=";
+  const after = " # " + sample + "\nnext\nlast";
+  const prefix = "outside\n" + before;
+  const text = prefix + sample + after + "\noutside";
   const row = {
     id: "event21",
     threadId: "t",
@@ -246,8 +264,8 @@ test("side panel links to the event and drags only a location mention during rev
   };
   const { eventView, locate, matchInEvent } = await import("../exposure.ts");
   const location = locate(eventView(row), {
-    start: Buffer.byteLength(text) - sample.length,
-    end: Buffer.byteLength(text),
+    start: Buffer.byteLength(prefix),
+    end: Buffer.byteLength(prefix + sample),
   });
   assert.equal(matchInEvent({ ...row, id: "wrong" }, location), undefined);
   assert.equal(matchInEvent(row, { ...location, start: 0 }), undefined);
@@ -343,8 +361,25 @@ test("side panel links to the event and drags only a location mention during rev
   (await slot.findByText("Details")).click();
   await slot.findByText("DB_PASSWORD");
   assert.equal(slot.queryByText(sample), null);
+  assert.equal(slot.queryByText("Показать окружение"), null);
   (await slot.findByText("Reveal for 10s")).click();
   await slot.findByText(sample);
+  assert.equal(slot.queryByText(/пример/), null);
+  slot.getByText("Показать окружение").click();
+  const mark = await slot.findByText(sample, { selector: "mark" });
+  assert.equal(mark.parentElement.textContent, before + sample + after);
+  slot.getByText("Скрыть окружение").click();
+  await slot.findByText("Показать окружение");
+  assert.equal(slot.queryByText(/пример/), null);
+  slot.getByText("Показать окружение").click();
+  await slot.findByText("Скрыть окружение");
+  slot.getByText("Hide").click();
+  await slot.findByText("Reveal for 10s");
+  assert.equal(slot.queryByText(/пример/), null);
+  assert.equal(slot.queryByText(sample), null);
+  slot.getByText("Reveal for 10s").click();
+  (await slot.findByText("Показать окружение")).click();
+  await slot.findByText("Скрыть окружение");
   const target = renderSlot(
     app.composerCustomizations[0].banners[0],
     {},
@@ -375,6 +410,11 @@ test("side panel links to the event and drags only a location mention during rev
     assert.ok(!target.container.classList.contains("apg-over"));
     assert.equal(target.queryByText("Mention finding"), null);
     assert.equal(target.composer.text, "Question");
+    data.set("text/html", before + sample + after);
+    fireEvent.dragStart(slot.getByText(/пример/), { dataTransfer });
+    assert.deepEqual([...data], [["text/plain", label]]);
+    fireEvent.click(slot.getByText("Скрыть окружение"));
+    assert.ok(!target.queryByText("Mention finding"));
     fireEvent.dragStart(slot.getByText(sample), { dataTransfer });
     assert.deepEqual([...data], [["text/plain", label]]);
     data.set("text/plain", sample);
@@ -388,6 +428,7 @@ test("side panel links to the event and drags only a location mention during rev
     assert.equal(target.composer.attachmentCount, 1);
     assert.deepEqual(target.composer.submits, []);
     assert.equal(target.queryByText("Mention finding"), null);
+    fireEvent.click(slot.getByText("Показать окружение"));
     fireEvent.dragStart(slot.getByText(sample), { dataTransfer });
     fireEvent.dragOver(target.container, { dataTransfer });
     dom.window.dispatchEvent(new dom.window.Event("blur"));
@@ -397,7 +438,22 @@ test("side panel links to the event and drags only a location mention during rev
   } finally {
     target.unmount();
   }
+  assert.equal(slot.queryByText(/пример/), null);
   assert.equal(slot.queryByText(sample), null);
+  const { act } = await import("@testing-library/react");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    await act(async () => slot.getByText("Reveal for 10s").click());
+    t.mock.timers.tick(9000);
+    fireEvent.click(slot.getByText("Показать окружение"));
+    assert.ok(slot.getByText("Скрыть окружение"));
+    act(() => t.mock.timers.tick(1000));
+    assert.ok(slot.getByText("Reveal for 10s"));
+    assert.equal(slot.queryByText(/пример/), null);
+    assert.equal(slot.queryByText(sample), null);
+  } finally {
+    t.mock.timers.reset();
+  }
   assert.equal(slot.queryByText("password"), null);
   assert.equal(slot.queryByText("token"), null);
   (await slot.findByText("×2")).click();

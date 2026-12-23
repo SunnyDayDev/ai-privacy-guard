@@ -448,9 +448,14 @@ compare matches from before and after a plugin restart.
 
 Lines refer to individual text fields within the recorded event.
 Open **Details** for a possible field name and **Reveal for 10s** to see
-a single match. This reads the original event in your BB session. Values
+a single match. The context button next to **Hide** highlights that occurrence
+on its full line and shows up to two lines above and below in the same field.
+Nearby text may contain other secrets. Toggling context keeps the original
+timer running. **Hide**, loss of focus or expiry hides both views.
+
+The panel reads the original event in your BB session. Values and context
 stay out of plugin storage and RPC. A missing event or a match spanning
-fields may prevent display. An incomplete flag means inspection failed.
+lines may prevent display. An incomplete flag means inspection failed.
 The plugin cannot determine exactly what a provider saw.
 
 Drag a finding from **Active** or **Suppressed** onto the highlighted BB

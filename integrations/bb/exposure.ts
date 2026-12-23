@@ -209,7 +209,9 @@ export function matchInEvent(event: Event, location: Location) {
     start >= end
   )
     return;
-  const row = view.lines.find((l) => l.start <= start && l.end >= end);
+  const { lines } = view;
+  const index = lines.findIndex((l) => l.start <= start && l.end >= end);
+  const row = lines[index];
   if (!row || row.source !== location.source || row.line !== location.line)
     return;
   const bytes = encoder.encode(view.text);
@@ -224,7 +226,16 @@ export function matchInEvent(event: Event, location: Location) {
     )
       ? field
       : undefined;
-  return { name, value: decoder.decode(bytes.subarray(start, end)) };
+  // Line numbers restart at 1 for every field, even with the same source.
+  const first = index - Math.min(2, row.line - 1);
+  let last = index;
+  while (last < index + 2 && lines[last + 1]?.line > 1) last++;
+  return {
+    name,
+    value: decoder.decode(bytes.subarray(start, end)),
+    before: decoder.decode(bytes.subarray(lines[first].start, start)),
+    after: decoder.decode(bytes.subarray(end, lines[last].end)),
+  };
 }
 
 // Stable across rescans and independent of list order.

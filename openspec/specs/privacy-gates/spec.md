@@ -50,6 +50,14 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** no match text is stored in the report, notification, log or plugin RPC
 - **AND** an unavailable or mismatched event cannot reveal a value
 
+#### Scenario: Inspect the context of a revealed match
+
+- **WHEN** a reviewer requests context beside Hide during a temporary reveal
+- **THEN** the panel highlights only the selected occurrence on its full line and shows up to two lines above and below within the same text field
+- **AND** toggling context does not extend the ten-second reveal
+- **AND** Hide, loss of focus or expiry removes both the match and its context
+- **AND** the surrounding text stays out of plugin storage and RPC
+
 #### Scenario: Drag a finding into a BB draft
 
 - **WHEN** a reviewer drags an active or suppressed finding, even during temporary reveal
