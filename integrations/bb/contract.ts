@@ -4,7 +4,53 @@ import { z } from "zod";
 import { states, kinds } from "./guard.ts";
 
 export const operation = z.enum(["status", "codex", "claude", "git"]);
+const objectId = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
+const gitReviewAction = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("list") }).strict(),
+  z.object({ kind: z.literal("reject"), id: objectId }).strict(),
+  z
+    .object({
+      kind: z.literal("approve"),
+      id: objectId,
+      pushTo: z
+        .string()
+        .max(512)
+        .regex(/^[a-zA-Z0-9_.][a-zA-Z0-9_.-]*\/[^\s:\x00-\x1f]+$/u)
+        .optional(),
+    })
+    .strict(),
+]);
+export const gitReviews = z.array(
+  z
+    .object({
+      id: objectId,
+      revision: objectId,
+      approved: z.boolean(),
+      operation: z.enum(["commit", "push"]),
+      target: z.string().max(512).nullable(),
+      findings: z
+        .array(
+          z
+            .object({
+              category: kinds,
+              blob: objectId,
+              line: z.number().int().positive(),
+              start: z.number().int().nonnegative(),
+              end: z.number().int().positive(),
+            })
+            .strict(),
+        )
+        .min(1),
+    })
+    .strict(),
+);
+export type GitReviews = z.infer<typeof gitReviews>;
+export type GitReviewAction = z.infer<typeof gitReviewAction>;
+const reviewInput = z
+  .object({ path: z.string(), action: gitReviewAction })
+  .strict();
 export const hostContract = defineRpcContract({
+  gitReview: { input: reviewInput, output: gitReviews },
   hooks: {
     input: z.object({ path: z.string(), operation }).strict(),
     output: states,
@@ -26,7 +72,18 @@ const report = z.object({
 });
 export type Report = z.infer<typeof report>;
 const thread = z.object({ id: z.string().min(1).max(128) });
+const inbox = z.object({
+  path: z.string(),
+  reviews: gitReviews,
+  hooks: states.nullable(),
+});
+export type Inbox = z.infer<typeof inbox>;
 export const rpc = defineRpcContract({
+  gitInbox: { input: thread.extend({ details: z.boolean() }), output: inbox },
+  gitReview: {
+    input: reviewInput.extend({ id: z.string() }),
+    output: gitReviews,
+  },
   report: { input: thread, output: report },
   suppress: {
     input: thread

@@ -2,6 +2,7 @@ use crate::domain::{self, Decision, Finding};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    collections::HashMap,
     io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -17,6 +18,59 @@ pub struct Scanner {
     worker: Option<PathBuf>,
     git_worker: Option<PathBuf>,
     gitleaks: Option<PathBuf>,
+    #[serde(default)]
+    git: GitPolicy,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Weak {
+    Report,
+    #[default]
+    Review,
+    Block,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitPolicy {
+    #[serde(default)]
+    weak: Weak,
+    #[serde(default)]
+    policy_source: PolicySource,
+    #[serde(default)]
+    projects: HashMap<PathBuf, PersonalOverride>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PolicySource {
+    #[default]
+    Snapshot,
+    Worktree,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonalOverride {
+    weak: Option<Weak>,
+    policy_source: Option<PolicySource>,
+}
+
+fn git_decision(hit: &Hit, weak: Weak) -> Decision {
+    if hit.source != "rule"
+        || !matches!(
+            (hit.category.as_str(), hit.rule_id.as_str()),
+            ("TOKEN", "entropy" | "key_value") | ("OTP", "code" | "code_alpha" | "reverse")
+        )
+    {
+        return Decision::Review;
+    }
+    match weak {
+        Weak::Report => Decision::Allow,
+        Weak::Review => Decision::Review,
+        Weak::Block => Decision::Block,
+    }
 }
 fn invoke(path: &Path, args: &[&str], data: Vec<u8>, timeout: u64) -> Result<(i32, Vec<u8>), ()> {
     if !path.is_absolute() {
@@ -76,7 +130,7 @@ struct Hit {
     end: usize,
 }
 
-fn from_worker(bytes: &[u8], text: &str, model_only: bool) -> Result<Vec<Finding>, ()> {
+fn from_worker(bytes: &[u8], text: &str, model_only: bool, weak: Weak) -> Result<Vec<Finding>, ()> {
     let b: Batch = serde_json::from_slice(bytes).map_err(|_| ())?;
     if b.version != 1
         || b.status != "complete"
@@ -137,7 +191,7 @@ fn from_worker(bytes: &[u8], text: &str, model_only: bool) -> Result<Vec<Finding
             category,
             start: h.start,
             end: h.end,
-            decision: Decision::Review,
+            decision: git_decision(&h, weak),
         });
     }
     Ok(out)
@@ -152,6 +206,27 @@ pub fn config_dir() -> Result<PathBuf, ()> {
 }
 
 impl Scanner {
+    pub fn personal_policy(&self, root: &Path) -> (Weak, PolicySource) {
+        let project = self.git.projects.get(root);
+        (
+            project.and_then(|p| p.weak).unwrap_or(self.git.weak),
+            project
+                .and_then(|p| p.policy_source)
+                .unwrap_or(self.git.policy_source),
+        )
+    }
+
+    pub fn git_detectors(&self) -> (Option<&Path>, Option<&Path>) {
+        (
+            self.git_worker.as_deref().or(self.worker.as_deref()),
+            self.gitleaks.as_deref(),
+        )
+    }
+
+    pub fn set_git_policy(&mut self, weak: Weak) {
+        self.git.weak = weak;
+    }
+
     pub fn autostart(&self) -> bool {
         self.daemon.as_ref().is_some_and(|flag| *flag.get_ref())
     }
@@ -207,15 +282,16 @@ impl Scanner {
         let request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
         let data = request.to_string().into_bytes();
         let timeout = if git { 170 } else { 6 };
+        let weak = if git { self.git.weak } else { Weak::Review };
         let auto = self.autostart() && path == self.daemon_path()?;
         if let Some(answer) = crate::daemon::request(path, auto, &data, timeout)? {
-            return from_worker(&answer, text, model_only);
+            return from_worker(&answer, text, model_only, weak);
         }
         let (code, b) = invoke(path, &[], data, timeout)?;
         if code != 0 {
             return Err(());
         }
-        from_worker(&b, text, model_only)
+        from_worker(&b, text, model_only, weak)
     }
 
     pub fn scan(&self, text: &str, git: bool) -> Result<Vec<Finding>, ()> {
@@ -260,6 +336,6 @@ impl Scanner {
 #[test]
 fn rejects_partial_or_invalid_offsets() {
     for bad in [br#"{"version":1,"status":"partial"}"#.as_slice(),br#"{"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000","items":[{"status":"complete","id":"1","findings":[{"category":"SECRET","rule_id":"x","source":"model","start":1,"end":2}]}]}"#]{
- assert!(from_worker(bad,"🔑",false).is_err());
+ assert!(from_worker(bad,"🔑",false,Weak::Review).is_err());
  }
 }

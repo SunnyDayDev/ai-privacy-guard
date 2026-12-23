@@ -45,10 +45,41 @@ enum Action {
     Status,
     /// Read an agent lifecycle event on stdin.
     Hook { host: Host, event: String },
-    /// Inspect staged blobs, or outgoing revisions for pre-push.
+    /// Inspect Git additions or manage the repository policy. Defaults to staged.
     Git {
-        #[arg(default_value = "staged")]
-        stage: String,
+        #[command(subcommand)]
+        command: Option<GitCommand>,
+    },
+}
+#[derive(Subcommand)]
+enum GitCommand {
+    /// Inspect additions staged for commit.
+    Staged,
+    /// Inspect outgoing commits using Git's pre-push records on stdin.
+    Push,
+    /// Bind an approved push to the actual commit created by Git.
+    PostCommit,
+    /// List requests and unused approvals in this worktree.
+    Reviews,
+    /// Approve one request. Optionally authorize one push of the resulting commit.
+    Approve {
+        /// Full request ID or a unique prefix of at least 12 characters.
+        id: String,
+        #[arg(long, value_name = "REMOTE/BRANCH")]
+        push_to: Option<String>,
+    },
+    /// Reject a pending request or revoke one unused approval.
+    Reject { id: String },
+    /// Remove all requests and approvals for this worktree.
+    ClearReviews,
+    /// Show the selected .ai-privacy-guard.toml policy and manage local trust.
+    Policy {
+        /// Trust the exact staged policy blob shown by this command.
+        #[arg(long, value_name = "BLOB_ID", conflicts_with = "revoke")]
+        trust: Option<String>,
+        /// Forget the locally trusted policy.
+        #[arg(long)]
+        revoke: bool,
     },
 }
 #[derive(Subcommand)]
@@ -102,7 +133,18 @@ fn run() -> Result<u8, ()> {
             println!("{}", hooks::handle(host, &event, data));
             Ok(0)
         }
-        Action::Git { stage } => git::check(&stage),
+        Action::Git { command } => match command.unwrap_or(GitCommand::Staged) {
+            GitCommand::Staged => git::check(true),
+            GitCommand::Push => git::check(false),
+            GitCommand::PostCommit => git::review::post_commit(),
+            GitCommand::Reviews => git::review::command(git::review::Edit::List),
+            GitCommand::Approve { id, push_to } => {
+                git::review::command(git::review::Edit::Approve(id, push_to))
+            }
+            GitCommand::Reject { id } => git::review::command(git::review::Edit::Reject(id)),
+            GitCommand::ClearReviews => git::review::command(git::review::Edit::Clear),
+            GitCommand::Policy { trust, revoke } => git::policy::show(trust.as_deref(), revoke),
+        },
         Action::Init { targets } => setup::configure(&targets),
         Action::Status => setup::configure(&[]),
         Action::Daemon { command } => {

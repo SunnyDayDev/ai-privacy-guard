@@ -203,6 +203,61 @@ class Daemon(unittest.TestCase):
         self.assert_scan_failed()
         self.assertFalse((self.home / "connections").exists())
 
+    def test_git_review_without_a_terminal(self):
+        project = self.home / "project"
+        project.mkdir()
+        (project / "notes").write_text("ordinary-example-of-a-long-identifier\n")
+        for args in (["init", "-q"], ["add", "notes"]):
+            subprocess.run(["git", *args], cwd=project, env=self.env, check=True)
+        settings = f"daemon = true\ngit_worker = '{WORKER}'\n"
+        self.config.write_text(settings)
+
+        def inspect():
+            return subprocess.run([CLI, "git", "staged"], env=self.env, cwd=project,
+                                  start_new_session=True, input=b"REVIEWED\n",
+                                  capture_output=True, timeout=10)
+
+        pending = inspect()
+        self.assertEqual(pending.returncode, 1)
+        self.assertIn(b"requires review", pending.stderr)
+        self.assertNotIn(b"long-identifier", pending.stderr)
+        self.config.write_text(settings + f"[git.projects.'{project}']\nweak = 'report'\n")
+        self.assertEqual(inspect().returncode, 0)
+
+    def test_shared_policy_with_installed_hooks(self):
+        project = self.home / "project"
+        project.mkdir()
+        self.config.write_text(f"daemon = true\ngit_worker = '{WORKER}'\n")
+
+        def invoke(*args, data=b"", check=True):
+            return subprocess.run(args, cwd=project, env=self.env, input=data, timeout=10,
+                                  start_new_session=True, capture_output=True, check=check)
+
+        invoke("git", "init", "-q")
+        invoke(CLI, "init", "git")
+        hooks = project / ".git/hooks"
+        policy = project / ".ai-privacy-guard.toml"
+        policy.write_text("[git]\nweak = 'report'\n")
+        (project / "notes").write_text("ordinary-example-of-a-long-identifier\n")
+        invoke("git", "add", "notes", policy.name)
+        pending = invoke(hooks / "pre-commit", check=False)
+        self.assertEqual(pending.returncode, 1)
+        self.assertIn(b"requires review", pending.stderr)
+        blob = json.loads(invoke(CLI, "git", "policy").stdout)["blob"]
+        invoke(CLI, "git", "policy", "--trust", blob)
+        self.assertIn(b"report", invoke(hooks / "pre-commit").stderr)
+        invoke("git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+               "commit", "-qm", "test policy")
+        tip = invoke("git", "rev-parse", "HEAD").stdout.strip()
+        refs = b"refs/heads/topic " + tip + b" refs/heads/topic " + b"0" * len(tip) + b"\n"
+        policy.write_text("[git]\nweak = 'block'\n")
+        invoke("git", "add", policy.name)
+        self.assertIn(b"report", invoke(hooks / "pre-push", "origin", "unused", data=refs).stderr)
+        invoke(CLI, "git", "policy", "--revoke")
+        retry = invoke(hooks / "pre-push", "origin", "unused", data=refs, check=False)
+        self.assertEqual(retry.returncode, 1)
+        self.assertIn(b"requires review", retry.stderr)
+
 
 class Queue(unittest.IsolatedAsyncioTestCase):
     async def test_interactive_priority_and_fifo(self):

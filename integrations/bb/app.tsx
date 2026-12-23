@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   definePluginApp,
   experimental_useAppPanel,
@@ -10,7 +10,13 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { modes } from "./policy.ts";
 import { issueKey, matchInEvent, type Location } from "./exposure.ts";
-import type { rpc, Report } from "./contract.ts";
+import type {
+  rpc,
+  Report,
+  Inbox,
+  GitReviews,
+  GitReviewAction,
+} from "./contract.ts";
 import type { ExperimentalThreadRowMetadataDataInput } from "@get-bb/plugin-sdk";
 import "./app.css";
 
@@ -32,17 +38,79 @@ function useReport(threadId: string) {
   useRealtime("reports", load);
   return entry?.id === threadId ? entry.data : undefined;
 }
-function Alert({ threadId }: { threadId: string }) {
+type ThreadProps = { threadId: string; environment: { id: string } | null };
+
+function useInbox(id: string | undefined, details: boolean) {
+  const client = useRpc<typeof rpc>();
+  const [data, set] = useState<{ id: string; inbox: Inbox }>();
+  const [failed, fail] = useState(false);
+  const seq = useRef(0);
+  const refresh = useCallback(async () => {
+    if (!id) return;
+    const generation = ++seq.current;
+    try {
+      const inbox = await client.call("gitInbox", { id, details });
+      if (generation !== seq.current) return;
+      set({ id, inbox });
+      fail(false);
+    } catch {
+      if (generation === seq.current) fail(true);
+    }
+  }, [client, id, details]);
+  useRealtime("git-reviews", refresh);
+  useEffect(() => {
+    if (!id) return;
+    void refresh();
+    const update = () => {
+      if (!document.hidden) void refresh();
+    };
+    const timer = window.setInterval(update, 15000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      ++seq.current;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [id, refresh]);
+  const replace = (reviews: GitReviews) => {
+    ++seq.current;
+    set((old) =>
+      old && old.id === id ? { ...old, inbox: { ...old.inbox, reviews } } : old,
+    );
+  };
+  return {
+    inbox: data && data.id === id ? data.inbox : undefined,
+    failed,
+    refresh,
+    replace,
+  };
+}
+function Alert({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
     panel = experimental_useAppPanel();
+  const { inbox } = useInbox(environment?.id, false);
+  const pending = inbox?.reviews.filter((r) => !r.approved) ?? [];
   const count = report?.issues.filter((i) => !i.suppressed).length ?? 0;
-  if (!report || (!count && !report.incomplete)) return null;
+  if (!pending.length && !count && !report?.incomplete) return null;
   return (
     <div className="apg">
-      <button className="alert" onClick={() => panel.openTab({ tab })}>
-        ⚠ Privacy · {count} flags{" "}
-        {report.incomplete ? " · scan incomplete" : ""} →
-      </button>
+      {pending.length > 0 && (
+        <button className="alert" onClick={() => panel.openTab({ tab })}>
+          Git ·{" "}
+          {pending.length === 1
+            ? "Review " + pending[0].operation
+            : pending.length + " requests"}{" "}
+          →
+        </button>
+      )}
+      {report && (count > 0 || report.incomplete) && (
+        <button className="alert" onClick={() => panel.openTab({ tab })}>
+          ⚠ Privacy · {count} flags{" "}
+          {report.incomplete ? " · scan incomplete" : ""} →
+        </button>
+      )}
     </div>
   );
 }
@@ -52,7 +120,189 @@ type Project = {
   path: string;
   hooks: Record<string, string> | null;
 };
-function Projects() {
+function CurrentReviews({
+  id,
+  openProjects,
+}: {
+  id: string;
+  openProjects: () => void;
+}) {
+  const { inbox, failed, refresh, replace } = useInbox(id, true);
+  return (
+    <section>
+      <div className="line">
+        <strong>Git review</strong>
+        <button onClick={() => void refresh()}>Refresh Git</button>
+      </div>
+      {failed && (
+        <p role="alert">
+          Cannot refresh Git review. Check the host CLI and project permissions.
+        </p>
+      )}
+      {inbox && (
+        <>
+          <code>{inbox.path}</code>
+          {inbox.hooks?.["pre-push"] === "outdated" && (
+            <p className="conflict">
+              This push hook cannot request approval.{" "}
+              <button onClick={openProjects}>Open Project hooks</button> then
+              choose Update Git hooks and retry Git.
+            </p>
+          )}
+          {!inbox.reviews.length && !failed && <p>No pending Git requests</p>}
+          <GitRequests
+            key={inbox.path}
+            project={{ id, path: inbox.path, hooks: inbox.hooks }}
+            current={inbox.reviews}
+            replace={replace}
+          />
+        </>
+      )}
+    </section>
+  );
+}
+function GitRequests({
+  project,
+  current,
+  replace,
+}: {
+  project: Omit<Project, "name">;
+  current?: GitReviews;
+  replace?: (rows: GitReviews) => void;
+}) {
+  const client = useRpc<typeof rpc>();
+  const [listed, setRows] = useState<GitReviews>([]);
+  const rows = current ?? listed;
+  const [targets, setTargets] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  async function run(action: GitReviewAction) {
+    setBusy(true);
+    setNotice("");
+    try {
+      const next = await client.call("gitReview", {
+        id: project.id,
+        path: project.path,
+        action,
+      });
+      (replace ?? setRows)(next);
+      if (action.kind === "approve")
+        setNotice("Retry the same Git command in the original client.");
+    } catch {
+      setNotice(
+        "Could not apply this decision. Refresh Git, check the branch and destination, then retry.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  const { id, path } = project;
+  const standalone = !current;
+  useEffect(() => {
+    if (!standalone) return;
+    let active = true;
+    void client
+      .call("gitReview", { id, path, action: { kind: "list" } })
+      .then((next) => {
+        if (active) setRows(next);
+      })
+      .catch(() => {
+        if (active)
+          setNotice(
+            "Git review unavailable. Refresh projects and check the host CLI.",
+          );
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, id, path, standalone, project]);
+  return (
+    <>
+      {notice && <p role="status">{notice}</p>}
+      {rows.map((r) => {
+        const commit = r.operation === "commit";
+        const canPush =
+          commit &&
+          project.hooks?.["post-commit"] === "installed" &&
+          project.hooks["pre-push"] === "installed";
+        const pushTo = canPush ? targets[r.id]?.trim() : undefined;
+        return (
+          <div className="finding" key={r.id}>
+            <strong>
+              {r.approved
+                ? "Approved once"
+                : commit
+                  ? "Review commit"
+                  : "Review push"}
+            </strong>
+            <code>
+              {commit ? "Tree" : "Commit"} {r.revision.slice(0, 12)}{" "}
+              {r.target && " → " + r.target}
+            </code>
+            <details open={r.findings.length <= 3}>
+              <summary>
+                {r.findings.length}{" "}
+                {r.findings.length === 1 ? "finding" : "findings"} · show
+                locations
+              </summary>
+              {r.findings.map((f, i) => (
+                <div key={i}>
+                  {f.category} · blob {f.blob.slice(0, 10)} · line {f.line}
+                </div>
+              ))}
+            </details>
+            {!r.approved && commit && (
+              <p>
+                Only this tree, branch and parents. Retry the original Git
+                command after approval.
+              </p>
+            )}
+            {!r.approved && canPush && (
+              <label>
+                Push destination
+                <input
+                  placeholder="origin/main (optional)"
+                  disabled={busy}
+                  value={targets[r.id] ?? ""}
+                  onChange={(event) =>
+                    setTargets({ ...targets, [r.id]: event.target.value })
+                  }
+                />
+              </label>
+            )}
+            <div className="buttons">
+              {!r.approved && (
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    void run({
+                      kind: "approve",
+                      id: r.id,
+                      ...(pushTo ? { pushTo } : {}),
+                    })
+                  }
+                >
+                  {pushTo
+                    ? "Allow commit and push"
+                    : commit
+                      ? "Allow commit"
+                      : "Allow push"}
+                </button>
+              )}
+              <button
+                disabled={busy}
+                onClick={() => void run({ kind: "reject", id: r.id })}
+              >
+                {r.approved ? "Revoke" : "Reject"}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+function Projects({ currentId }: { currentId?: string }) {
   const client = useRpc<typeof rpc>();
   const [choice, choose] = useState("");
   const [rows, set] = useState<Project[]>([]),
@@ -95,51 +345,60 @@ function Projects() {
           Could not complete the request. Check the host CLI and permissions.
         </p>
       )}
-      {rows.map((p) => (
-        <article key={p.id}>
-          <strong>{p.name}</strong>
-          <code>{p.path}</code>
-          {p.hooks ? (
-            <>
-              {Object.entries(p.hooks).map(([k, v]) => (
-                <div className="line" key={k}>
-                  {k}
-                  <span className={v}>{v}</span>
-                </div>
-              ))}
-              <div className="buttons">
-                {(["codex", "claude", "git"] as const).map((key) => (
-                  <button
-                    key={key}
-                    disabled={busy}
-                    onClick={() => choose(p.id + key)}
-                  >
-                    Install {key}
-                  </button>
-                ))}
-              </div>
-              {(["codex", "claude", "git"] as const).map((key) =>
-                choice === p.id + key ? (
-                  <div key={key}>
-                    <p>
-                      Add {key} hooks to this folder? Review the resulting files
-                      before trusting them.
-                    </p>
-                    <div className="buttons">
-                      <button disabled={busy} onClick={() => install(p, key)}>
-                        Confirm {key}
-                      </button>
-                      <button onClick={() => choose("")}>Cancel</button>
-                    </div>
+      {[...rows]
+        .sort((a, b) => Number(b.id === currentId) - Number(a.id === currentId))
+        .map((p) => (
+          <article key={p.id}>
+            <strong>{p.name}</strong>
+            <code>{p.path}</code>
+            {p.hooks ? (
+              <>
+                {p.id !== currentId &&
+                  (p.hooks["pre-commit"] === "installed" ||
+                    p.hooks["pre-push"] === "installed") && (
+                    <GitRequests key={p.path} project={p} />
+                  )}
+                {Object.entries(p.hooks).map(([k, v]) => (
+                  <div className="line" key={k}>
+                    {k}
+                    <span className={v}>{v}</span>
                   </div>
-                ) : null,
-              )}
-            </>
-          ) : (
-            <small>CLI unavailable on this host</small>
-          )}
-        </article>
-      ))}
+                ))}
+                <div className="buttons">
+                  {(["codex", "claude", "git"] as const).map((key) => (
+                    <button
+                      key={key}
+                      disabled={busy}
+                      onClick={() => choose(p.id + key)}
+                    >
+                      {key === "git" && p.hooks?.["pre-push"] === "outdated"
+                        ? "Update Git hooks"
+                        : "Install " + key}
+                    </button>
+                  ))}
+                </div>
+                {(["codex", "claude", "git"] as const).map((key) =>
+                  choice === p.id + key ? (
+                    <div key={key}>
+                      <p>
+                        Add {key} hooks to this folder? Review the resulting
+                        files before trusting them.
+                      </p>
+                      <div className="buttons">
+                        <button disabled={busy} onClick={() => install(p, key)}>
+                          Confirm {key}
+                        </button>
+                        <button onClick={() => choose("")}>Cancel</button>
+                      </div>
+                    </div>
+                  ) : null,
+                )}
+              </>
+            ) : (
+              <small>CLI unavailable on this host</small>
+            )}
+          </article>
+        ))}
       <p>
         Ready environments only. Installed means registered on disk. Check trust
         in each agent.
@@ -234,7 +493,7 @@ function Details({
   );
 }
 
-function Panel({ threadId }: { threadId: string }) {
+function Panel({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
     navigate = useBbNavigate(),
@@ -262,8 +521,15 @@ function Panel({ threadId }: { threadId: string }) {
           Project hooks
         </button>
       </div>
+      {environment && (
+        <CurrentReviews
+          key={environment.id}
+          id={environment.id}
+          openProjects={() => show(true)}
+        />
+      )}
       {projects ? (
-        <Projects />
+        <Projects currentId={environment?.id} />
       ) : (
         <section>
           <h3>Possible exposures</h3>

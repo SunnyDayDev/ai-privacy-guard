@@ -259,3 +259,277 @@ fn separate_rules_from_classifier_predictions() {
         );
     }
 }
+
+fn checked(dir: &Path, args: &[&str]) -> String {
+    let output = git(dir, args);
+    assert!(output.status.success(), "git {}", args[0]);
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+fn snapshot(dir: &Path, body: &str) -> String {
+    std::fs::write(dir.join("notes"), body).unwrap();
+    checked(dir, &["add", "notes"]);
+    checked(dir, &["commit", "-qm", "snapshot"]);
+    checked(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn git_inspects_only_new_lines_and_tracks_line_numbers() {
+    let repo = tempfile::tempdir().unwrap();
+    let dir = repo.path();
+    checked(dir, &["init", "-q"]);
+    let old = concat!("-----BEGIN ", "PRIVATE KEY-----\nold\nend\n");
+    snapshot(dir, old);
+    let staged = || run(dir, &["git", "staged"], "");
+    let change = |text| {
+        std::fs::write(dir.join("notes"), text).unwrap();
+        checked(dir, &["add", "notes"]);
+        staged()
+    };
+    assert!(change(old.replace("old", "ordinary")).status.success());
+    assert!(change(old.replace("old\n", "")).status.success());
+    let result = change(old.replace("old", concat!("+++ -----BEGIN ", "PRIVATE KEY-----")));
+    assert_eq!(result.status.code(), Some(1));
+    let err = String::from_utf8(result.stderr).unwrap();
+    assert!(err.contains("line 2") && !err.contains("line 1"));
+    assert!(change(old.to_owned()).status.success());
+    checked(dir, &["mv", "notes", "new name"]);
+    assert!(staged().status.success());
+    checked(dir, &["mv", "new name", ".env"]);
+    assert_eq!(staged().status.code(), Some(1));
+}
+
+#[test]
+fn push_scans_introduced_lines_even_when_later_removed() {
+    let repo = tempfile::tempdir().unwrap();
+    let dir = repo.path();
+    checked(dir, &["init", "-q"]);
+    let old = concat!("-----BEGIN ", "PRIVATE KEY-----\n");
+    let base = snapshot(dir, old);
+    let clean = snapshot(dir, &format!("{old}ordinary\n"));
+    let push = |tip: &str, remote: &str| {
+        let line = format!("refs/heads/topic {tip} refs/heads/topic {remote}\n");
+        run(dir, &["git", "push"], &line)
+    };
+    assert!(push(&clean, &base).status.success());
+    snapshot(dir, &format!("{old}ordinary\n{old}"));
+    let final_tip = snapshot(dir, &format!("{old}ordinary\n"));
+    assert_eq!(push(&final_tip, &clean).status.code(), Some(1));
+    checked(dir, &["remote", "add", "origin", "/test/unused"]);
+    checked(dir, &["update-ref", "refs/remotes/origin/main", &base]);
+    assert!(run(dir, &["init", "git"], "").status.success());
+    let mut child = Command::new(dir.join(".git/hooks/pre-push"))
+        .args(["origin", "unused"])
+        .env("HOME", dir)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "refs/heads/topic {clean} refs/heads/topic {}",
+        "0".repeat(40)
+    )
+    .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn git_policy_applies_only_to_weak_signals_and_only_in_the_named_project() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    checked(d, &["init", "-q"]);
+    let conf = d.join(".config/ai-privacy-guard");
+    fs::create_dir_all(&conf).unwrap();
+    let worker = d.join("worker");
+    let policy = |section: &str| {
+        fs::write(
+            conf.join("config.toml"),
+            format!(
+                "git_worker='{}'\n[git]\nweak='block'\n[git.projects.'{}']\nweak='report'\n",
+                worker.display(),
+                section
+            ),
+        )
+        .unwrap();
+    };
+    let inspect = |source: &str, rule: &str| {
+        let reply = json!({"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000","items":[{"status":"complete","id":"1","findings":[{"category":"TOKEN","rule_id":rule,"source":source,"start":0,"end":4}]}]});
+        fs::write(
+            &worker,
+            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{reply}'\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+        run(d, &["git", "staged"], "")
+    };
+    fs::write(d.join("notes"), "ordinary").unwrap();
+    checked(d, &["add", "notes"]);
+    policy("/elsewhere");
+    assert_eq!(inspect("rule", "entropy").status.code(), Some(1));
+    policy(d.canonicalize().unwrap().to_str().unwrap());
+    let advisory = inspect("rule", "entropy");
+    assert!(advisory.status.success());
+    assert!(String::from_utf8_lossy(&advisory.stderr).contains("report"));
+    fs::write(d.join("notes"), concat!("-----BEGIN ", "PRIVATE KEY-----")).unwrap();
+    checked(d, &["add", "notes"]);
+    assert_eq!(inspect("rule", "entropy").status.code(), Some(1));
+}
+
+#[test]
+fn merge_skips_inherited_lines_but_checks_conflict_resolution() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    checked(d, &["init", "-q"]);
+    let key = concat!("-----BEGIN ", "PRIVATE KEY-----\n");
+    let left = snapshot(d, &format!("{key}common\n"));
+    let right = snapshot(d, "common\nright\n");
+    checked(d, &["checkout", "-q", "--detach", &left]);
+    std::fs::write(d.join(".git/MERGE_HEAD"), format!("{right}\n")).unwrap();
+    let inspect = |suffix: &str| {
+        std::fs::write(d.join("notes"), format!("{key}common\nright\n{suffix}")).unwrap();
+        checked(d, &["add", "notes"]);
+        run(d, &["git", "staged"], "")
+    };
+    assert!(inspect("resolved\n").status.success());
+    assert_eq!(inspect(key).status.code(), Some(1));
+}
+
+#[test]
+fn git_worker_and_gitleaks_never_receive_unchanged_or_removed_lines() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    checked(d, &["init", "-q"]);
+    snapshot(d, "unchanged\nremoved\nunchanged\n");
+    let config = d.join(".config/ai-privacy-guard");
+    fs::create_dir_all(&config).unwrap();
+    let tool = d.join("detector");
+    fs::write(
+        config.join("config.toml"),
+        format!("git_worker='{0}'\ngitleaks='{0}'\n", tool.display()),
+    )
+    .unwrap();
+    fs::write(&tool, r#"#!/bin/sh
+set -eu
+text=$(cat)
+case "$text" in *unchanged*|*removed*) exit 7 ;; *added*) ;; *) exit 8 ;; esac
+if [ "$#" = 0 ]; then
+  touch "$HOME/model-ran"
+  echo '{"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000","items":[{"status":"complete","id":"1","findings":[]}]}'
+else
+  touch "$HOME/gitleaks-ran"
+fi
+"#).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(d.join("notes"), "unchanged\nadded\nunchanged\n").unwrap();
+    checked(d, &["add", "notes"]);
+    assert!(run(d, &["git", "staged"], "").status.success());
+    assert!(d.join("model-ran").exists() && d.join("gitleaks-ran").exists());
+}
+
+#[test]
+fn upgrades_previous_push_hook_in_place() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    checked(d, &["init", "-q"]);
+    let hook = d.join(".git/hooks/pre-push");
+    let bin = env!("CARGO_BIN_EXE_privacy-guard");
+    let legacy = format!("#!/bin/sh\n# AI Privacy Guard v1\n'{bin}' git push || exit $?\n");
+    fs::write(&hook, &legacy).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let status = run(d, &["status"], "");
+    assert!(status.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&status.stdout).unwrap()["pre-push"],
+        "outdated"
+    );
+    assert_eq!(fs::read_to_string(&hook).unwrap(), legacy);
+    for _ in 0..2 {
+        assert!(run(d, &["init", "git"], "").status.success());
+    }
+    let body = fs::read_to_string(&hook).unwrap();
+    assert_eq!(body.matches("APG_PUSH_REMOTE=").count(), 1);
+    assert_eq!(body.matches("git push").count(), 1);
+}
+
+#[test]
+fn shared_policy_uses_staged_contents_and_local_exact_trust() {
+    let repo = tempfile::tempdir().unwrap();
+    let dir = repo.path();
+    checked(dir, &["init", "-q"]);
+    let file = dir.join(".ai-privacy-guard.toml");
+    let policy = |args: &[&str]| {
+        let out = run(dir, &[&["git", "policy"][..], args].concat(), "");
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let stage = |text| {
+        std::fs::write(&file, text).unwrap();
+        checked(dir, &["add", ".ai-privacy-guard.toml"]);
+    };
+    std::fs::write(&file, "[git]\nweak='block'\n").unwrap();
+    assert_eq!(policy(&[])["effective"], "review");
+    stage("[git]\nweak='block'\n");
+    std::fs::write(&file, "[git]\nweak='report'\n").unwrap();
+    assert_eq!(policy(&[])["effective"], "block");
+    checked(dir, &["add", ".ai-privacy-guard.toml"]);
+    let info = policy(&[]);
+    assert_eq!(info["personal"], "review");
+    assert_eq!(info["shared"], "report");
+    assert_eq!(info["effective"], "review");
+    let blob = info["blob"].as_str().unwrap();
+    assert_eq!(policy(&["--trust", blob])["effective"], "report");
+    assert_eq!(policy(&[])["trusted"], true);
+    stage("# edited\n[git]\nweak='report'\n");
+    assert!(
+        !run(dir, &["git", "policy", "--trust", blob], "")
+            .status
+            .success()
+    );
+    assert_eq!(policy(&[])["effective"], "review");
+    stage("[git]\nweak='report'\n");
+    assert_eq!(policy(&["--revoke"])["effective"], "review");
+    assert_eq!(policy(&[])["trusted"], false);
+}
+
+#[test]
+fn shared_policy_is_strictly_data_only() {
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    checked(d, &["init", "-q"]);
+    let path = d.join(".ai-privacy-guard.toml");
+    for invalid in [
+        "worker='SyntheticCanary'\n[git]\nweak='report'\n",
+        "[git]\nweak='off'\n",
+        "[git]\nweak='report'\n[git.projects.dir]\nweak='block'\n",
+        &format!("[git]\nweak='report'\n#{}", "x".repeat(16384)),
+    ] {
+        std::fs::write(&path, invalid).unwrap();
+        checked(d, &["add", ".ai-privacy-guard.toml"]);
+        assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(2));
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("missing-file", &path).unwrap();
+    checked(d, &["add", ".ai-privacy-guard.toml"]);
+    assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(2));
+}
+
+#[test]
+fn push_uses_each_commits_policy_not_the_index() {
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    checked(d, &["init", "-q"]);
+    let base = snapshot(d, "ordinary");
+    std::fs::write(d.join(".ai-privacy-guard.toml"), "invalid").unwrap();
+    checked(d, &["add", ".ai-privacy-guard.toml"]);
+    let bad = snapshot(d, "next");
+    checked(d, &["rm", "-q", ".ai-privacy-guard.toml"]);
+    let tip = snapshot(d, "last");
+    let input = format!("refs/heads/topic {tip} refs/heads/topic {base}\n");
+    assert_eq!(run(d, &["git", "push"], &input).status.code(), Some(2));
+    let input = format!("refs/heads/topic {tip} refs/heads/topic {bad}\n");
+    assert!(run(d, &["git", "push"], &input).status.success());
+}

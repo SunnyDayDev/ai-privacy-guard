@@ -53,8 +53,8 @@ printf '%s%s' 'password: ' 'synthetic-demo' | privacy-guard scan
 | Entry point | Behavior |
 | --- | --- |
 | `privacy-guard scan` | Read UTF-8 from stdin. Exit 0 for no findings, 1 for review or block, 2 for incomplete inspection. |
-| Git pre-commit | Check whole changed blobs from the index. A hard finding stops the commit. Ambiguous values require a terminal review. |
-| Git pre-push | Recheck changed blobs in outgoing commits, including intermediate commits. A new remote ref scans reachable history. |
+| Git pre-commit | Check added and replaced lines in the index. A hard finding stops the commit. Ambiguous values require review. |
+| Git pre-push | Check added and replaced lines in each outgoing commit, including intermediate commits. |
 | Codex and Claude Code | Check prompt text, tool input and returned results at three lifecycle events. |
 | BB | Optionally check outgoing messages before provider dispatch and inspect saved events for possible exposures. |
 | Mail clients | Use the separate [v1 scan and redact interface](docs/worker.md) and a local model. |
@@ -70,19 +70,172 @@ that check. A hook event envelope can contain up to 4 MiB.
 `init` registers Git hooks at the effective local hooks path and merges
 entries in `.codex/hooks.json` and `.claude/settings.local.json`. Git setup
 requires the repository root. The CLI can prepend a check to an executable
-`#!/bin/sh` pre-commit or pre-push. Both push checks receive the same Git
+`#!/bin/sh` pre-commit, post-commit or pre-push. Both push checks receive the same Git
 ref records. The existing push script runs in a subshell after the guard
 passes. The CLI leaves unfamiliar hooks and external hooks directories
 alone. A conflict can leave other hooks
 installed. Check each status and review tracked hook files before committing.
 
-Use `git diff --cached --raw --no-abbrev` locally to match a reported blob
-ID to its path. Review the indicated line in a trusted editor. For a false
-positive type `REVIEWED` at the terminal prompt for that operation.
-Noninteractive checks without a controlling terminal stop. The hooks do not
-provide identity verification or protection against a process controlling
-your terminal. Git client hooks can be bypassed. No remote enforcement,
-commit message inspection or historic cleanup is included.
+Run `privacy-guard init git` again after updating from v0.3.0 to install
+post-commit and pass destination metadata to pre-push. An old managed
+pre-push hook shows as `outdated` in `privacy-guard status`. In BB use
+**Privacy → Project hooks → Update Git hooks** for the current folder.
+Review the modified files if your project tracks its Git hooks.
+Retry a blocked push to create a request after upgrading.
+
+For named remotes with simple names,
+the guard excludes commits reachable from that remote's local tracking refs.
+Keep those refs current. Stale refs can misrepresent remote history. When
+the destination is unknown, the hook uses the old ref supplied by Git. For
+a new destination with no known history, all reachable commits are new.
+
+All Git detectors receive only the new side of the diff. Deleted lines and
+unchanged text are omitted. A replacement contributes its entire new line.
+New files are checked in full. Git rename detection preserves the old base
+when possible. A copy or unrecognized rename can appear as a new file.
+Creating or moving a file into a restricted path still stops the operation.
+Merge commits contribute lines absent from all parents. A detector can miss
+a credential split between unchanged and added lines. Use a separate audit
+for historical content.
+
+### Review a commit or push
+
+Inspect the indicated line in a trusted editor. Match the blob ID to its
+path with `git ls-tree -r REVISION` using the recorded tree or commit ID
+from `privacy-guard git reviews`. The terminal prompt accepts
+`REVIEWED` once. At commit time, enter `REVIEWED PUSH origin/main` to include
+one push to that destination. Replace `origin/main` with your remote and
+branch. Combined approval requires a named remote with one push URL.
+
+A Git client without a controlling terminal stops on an unapproved review.
+Use the same worktree to inspect requests from a GUI, agent or terminal.
+The CLI works independently of BB and the model daemon.
+
+```sh
+privacy-guard git reviews
+privacy-guard git approve REQUEST_ID
+# Alternatively, for a commit request
+privacy-guard git approve REQUEST_ID --push-to origin/main
+```
+
+The approve command accepts a full ID or a unique prefix of at least 12
+characters. Listing requests never writes to the repository. Approval
+targets the recorded Git tree even after a client restores a temporary
+index (for example, `git commit --only`). No files need to be restaged
+to **approve**. Retry the original operation with the same content,
+branch and parents. A different tree cannot use this permission.
+
+In BB, click **Git · Review commit** or **Git · Review push** under the
+thread title, or open **Privacy**. The current environment's requests
+appear first on either tab. Check the path, expand the finding locations
+and choose **Allow commit** or **Allow push**. Leave the destination
+blank for commit only. Visible panels refresh on focus and every 15 seconds.
+Use **Refresh Git** to check immediately. BB never runs the commit or push.
+Retry Git in the original client after approval. Use **Reject** or
+**Revoke**, or run `privacy-guard git reject REQUEST_ID`.
+Run `privacy-guard git clear-reviews` to remove all pending and approved
+records in the worktree.
+
+Each retry rescans the content. Strong blocks and scanner failures cannot
+be approved. The post-commit hook binds a matching staged tree, branch and
+parents to the resulting commit. Its push approval applies once to that
+commit, destination, policy and findings. An amend or rebase that changes
+the ID needs fresh approval. Other commits are reviewed independently.
+Grants have no time limit. A failed operation can consume a grant because
+the hook runs before Git finishes. Remove unused approvals explicitly.
+
+The store is `ai-privacy-guard/reviews.json` inside the directory printed
+by `git rev-parse --absolute-git-dir`. It holds IDs, categories, positions,
+destination labels and approval state. It contains no file contents or
+remote URLs. **Trust boundary:** processes running as your user, including
+agents with shell access, can change this file or run approval commands.
+The hooks provide no remote enforcement, commit message inspection or
+historical cleanup.
+
+### Git review policy
+
+The default for broad worker heuristics is `review`. Configure them in
+`~/.config/ai-privacy-guard/config.toml`. Place these sections after the
+top-level detector and daemon settings. Use the exact project root from
+`git rev-parse --show-toplevel` for a project override.
+
+```toml
+[git]
+weak = "review"
+
+[git.projects."/absolute/path/to/project"]
+weak = "report"
+```
+
+- `review` requires a matching approval or terminal confirmation.
+- `report` warns but permits an isolated weak finding, which could be genuine.
+- `block` stops even when a terminal is available.
+
+This setting only affects the worker rules `entropy`, `key_value`, `code`,
+`code_alpha` and `reverse`. Other findings keep their usual severity. A model
+prediction or a stronger matching rule still requires its own decision.
+Incomplete scans always stop. A project override does not change BB, mail
+or agent hooks.
+
+#### Share the policy in Git
+
+Commit a regular file named `.ai-privacy-guard.toml` at the repository root.
+The only supported setting is `git.weak`. Worker paths, Gitleaks, daemon
+settings and personal overrides stay in the user's configuration. Unknown
+keys, symlinks, invalid TOML and files larger than 16 KiB stop the check.
+
+```toml
+[git]
+weak = "report"
+```
+
+```sh
+git add .ai-privacy-guard.toml
+privacy-guard git policy
+```
+
+The command shows the selected policy source, file ID and the personal, shared
+and effective settings. Your personal setting is the exact project override
+if present, otherwise the global setting (default `review`). By default,
+the stricter setting wins. Without a shared file, only personal policy applies.
+
+To accept a less restrictive setting, review the staged policy first, then
+replace `BLOB_ID` below with the full ID you reviewed.
+
+```sh
+privacy-guard git policy --trust BLOB_ID
+```
+
+The trusted version takes precedence for weak signals in this clone.
+Only one blob ID is stored in local Git configuration, shared by linked
+worktrees. Trust does not travel with a push. Editing the file, even a
+comment, changes its ID. Restoring the exact trusted version restores
+its effect. Run `privacy-guard git policy --revoke` to forget it.
+
+In the default `snapshot` mode, commit checks read the indexed policy.
+Push checks read each outgoing
+commit's own policy, even when pushing a different branch. Changing the
+policy in a later commit does not change an earlier inspection.
+
+#### Temporary policy edits
+
+To use the working copy of `.ai-privacy-guard.toml` for both commit and
+push, opt in from your personal `~/.config/ai-privacy-guard/config.toml`.
+Set `policy_source` globally under `[git]` or for a specific worktree.
+
+```toml
+[git.projects."/absolute/path/to/project"]
+policy_source = "worktree"
+```
+
+This applies even untracked or unstaged settings directly, including weaker
+settings without a trust prompt. Only enable it for a trusted checkout.
+An absent file uses your personal setting. Only the policy source changes.
+The inspected content still comes from the index or outgoing commits.
+Return to `policy_source = "snapshot"` for versioned policy and explicit
+trust. A repository cannot opt itself into worktree mode.
+
+### Agent hooks
 
 [Codex](https://learn.chatgpt.com/docs/hooks) can replace a supported tool
 result with block feedback. [Claude Code](https://code.claude.com/docs/en/hooks)

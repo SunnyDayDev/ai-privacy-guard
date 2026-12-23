@@ -232,7 +232,39 @@ export default function plugin(bb: BbPluginApi) {
     }
     return rows.filter((e) => e.path && e.status === "ready");
   }
+  async function gitEnvironment(id: string) {
+    const env = await bb.sdk.environments.get({ environmentId: id });
+    if (env.id !== id || !env.path || env.status !== "ready")
+      throw new Error("Environment unavailable");
+    return { path: env.path, hostId: env.hostId };
+  }
   bb.rpc.register(rpc, {
+    async gitInbox({ id, details }) {
+      const { path, hostId } = await gitEnvironment(id);
+      const opts = { hostId, signal: AbortSignal.timeout(6000) };
+      const reviews = await host.call(
+        "gitReview",
+        { path, action: { kind: "list" } },
+        opts,
+      );
+      const hooks = details
+        ? await host
+            .call("hooks", { path, operation: "status" }, opts)
+            .catch(() => null)
+        : null;
+      return { path, reviews, hooks };
+    },
+    async gitReview({ id, path, action }) {
+      const env = await gitEnvironment(id);
+      if (env.path !== path) throw new Error("Environment changed");
+      const reviews = await host.call(
+        "gitReview",
+        { path, action },
+        { hostId: env.hostId, signal: AbortSignal.timeout(6000) },
+      );
+      if (action.kind !== "list") bb.realtime.publish("git-reviews", { id });
+      return reviews;
+    },
     report: ({ id }) => reportFor(id),
     async suppress({ id, keys, hidden: hide }) {
       const available = new Set((await read(id)).issues.map(issueKey));
@@ -283,11 +315,13 @@ export default function plugin(bb: BbPluginApi) {
         (e) => e.id === id && e.path === path,
       );
       if (!env) throw new Error("Environment changed");
-      return host.call(
+      const hooks = await host.call(
         "hooks",
         { path, operation },
         { hostId: env.hostId, signal: AbortSignal.timeout(6000) },
       );
+      if (operation === "git") bb.realtime.publish("git-reviews", { id });
+      return hooks;
     },
   });
 }
