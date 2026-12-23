@@ -242,6 +242,27 @@ trust. A repository cannot opt itself into worktree mode.
 
 ### Ignore rules and detector profiles
 
+When neither your personal configuration nor the active project policy
+sets `ignore.presets`, the guard uses these ten defaults for eligible findings.
+
+```toml
+[ignore]
+presets = [
+  "git_short_hash", "git_ref", "checksum", "docker_digest",
+  "env_ref_extended", "ci_ref", "env_ref", "redacted", "unix_permissions", "git_hash"
+]
+```
+
+An explicit list in either location replaces this fallback. Set
+`presets = []` under `[ignore]` to disable the fallback. Personal and active
+project lists still add together, so an empty project list keeps your explicit
+personal entries. Regexes alone leave the fallback active. Built-in rule
+exclusions and detector profiles apply independently. For example, an explicit
+`contextual` model profile still filters its eight formats with `presets = []`.
+Run `privacy-guard git policy` to see the active fallback in
+`profiles.default_presets`. A real credential matching an enabled format can
+be missed. Keep a narrower list in environments that use these formats as secrets.
+
 Put personal defaults in `~/.config/ai-privacy-guard/config.toml` after
 any top-level paths. For example, to exempt synthetic examples and keep
 inline Gitleaks exceptions from disabling checks, use
@@ -277,7 +298,7 @@ Other folders use personal defaults. Both isolated detectors honor policy.
 The standalone mail protocol is unchanged.
 
 Choose individual names under `ignore.presets`. The `contextual` model
-profile also applies the following eight presets to model secrets.
+profile independently applies the first eight presets below to model secrets.
 
 | Preset | Recognized format |
 | --- | --- |
@@ -289,6 +310,8 @@ profile also applies the following eight presets to model secrets.
 | `env_ref_extended` | A quoted variable name in `os.getenv("NAME")`, `System.getenv("NAME")` or `os.environ["NAME"]` |
 | `ci_ref` | Simple CI lookups such as `${{ secrets.NAME }}` or `${{ vars.NAME }}` |
 | `redacted` | `[REDACTED]`, `[SECRET]`, `[TOKEN]`, `[PASSWORD]` or at least four asterisks |
+| `unix_permissions` | A file type (`-`, `b`, `c`, `d`, `l`, `p` or `s`) and nine Unix permission characters, optionally followed by `@`. Examples include `drwxr-xr-x@`, `-rw-r--r--` and `drwxrwxrwt`. |
+| `git_hash` | Exactly 40 or 64 lowercase ASCII hexadecimal digits, even without a Git marker |
 
 For the first two presets the detector must flag the identifier itself,
 followed by whitespace or the end of input. For example, `commit 34ea23ba`
@@ -296,15 +319,57 @@ qualifies. Bare `34ea23ba`, `password=34ea23ba` and `commit 34Ea23BA` stay
 visible. These checks use text alone and never query Git objects.
 
 The following formats can also describe real secrets. Enable them explicitly
-where appropriate. The `code` profile also includes the first two formats below.
+where appropriate. The `code` model profile independently includes both
+`uuid` and `git_hash`.
 
 | Preset | Recognized format |
 | --- | --- |
 | `uuid` | Hexadecimal UUID in 8-4-4-4-12 form, either case |
-| `git_hash` | 40 or 64 lowercase hexadecimal digits |
+| `invisible_chars` | One or more Unicode whitespace or default-ignorable characters, or braille blank (U+2800), in any combination |
+| `simple_file_path` | Paths without spaces under `/private/tmp/`, `/private/var/folders/`, `/tmp/`, `/var/tmp/`, `/Users/<name>/`, `/users/<name>/`, `/home/<name>/`, `~/`, `/root/`, `/etc/`, `/usr/` or `/opt/` |
+| `full_file_path` | All simple paths plus drive paths like `C:\Users\demo\file.txt`, explicit relative paths like `./src/main.rs` and `.\src\main.rs`, and directory names like `Application Support/` |
 | `ulid` | 26 uppercase Crockford Base32 characters starting with 0–7 |
 | `template_ref` | Simple dotted lookups such as `{{ name }}` or `{{ .Values.name }}` |
-| `placeholder` | `CHANGE_ME`, `<YOUR_TOKEN>` or `REPLACE_WITH_PASSWORD` with TOKEN, PASSWORD, SECRET or API_KEY |
+| `placeholder` | `CHANGE_ME` or `YOUR_` / `REPLACE_` followed by uppercase ASCII words separated by single underscores. The prefixed forms allow paired angle brackets, as in `YOUR_SERVICE_TOKEN` or `<REPLACE_CLIENT_SECRET>`. |
+
+For example, the assignment rule flags `token=YOUR_SERVICE_TOKEN` by default.
+Enabling `placeholder` exempts that value from the assignment rule. A separate
+authorization block, signed URL or model prediction can still trigger review.
+When the worker labels a standalone assignment such as `token=CHANGE_ME` or
+just `token=` as `SECURE_URL`, the guard reports it as `credential` with the
+original byte range and decision. A parameter following `?`, `&` or `#`
+keeps the `signed_url` label.
+Keep this preset disabled if real credentials can use these names.
+
+Model profiles other than `strict` automatically skip `SECRET` predictions
+made entirely of invisible characters. These include spaces, tabs, line
+breaks, zero-width joiners, direction controls and the byte order mark.
+Mixed findings keep their original content and byte positions. Invisible
+characters can form a real password. Explicitly enable `invisible_chars`
+only if you also want to ignore eligible assignments and weak rules.
+
+Choose one path preset under `ignore.presets`. The alias `file_path` selects
+`simple_file_path`. Both names appear as labels when both formats match.
+Components accept letters, numbers and `._-+@`. Both presets exclude empty
+components, traversal, mixed separators and query strings. The guard never
+opens a path for recognition. A valid path can itself contain a credential,
+so both exceptions are opt-in.
+
+The full preset allows single spaces inside one directory name followed by a
+separator. Quote assignments containing spaces so the detector sees the whole
+path. For example, `token="/private/tmp/two path/file.txt"` qualifies for the
+full preset. A space in the final filename or a second directory with spaces
+stays ambiguous.
+
+Both path presets use only the value reported by the detector. A path
+flagged after a checksum gets the same labels and ignore behavior as a
+standalone path. The finding may include a shell assignment such as
+`ref=/Users/demo/.cache/references;`. The variable name must be an ASCII
+identifier up to 64 characters. A single trailing `;` is optional, including
+on a bare path. Quote paths with spaces in assignments. Extra commands in
+the finding prevent a match. A separate credential finding still counts.
+If a detector stops at the first space, the prefix alone may qualify as a path.
+Any sensitive text outside that finding needs its own detection.
 
 Each Rust regex matches the **entire finding**. A built-in assignment
 drops one enclosing quote pair for comparison. Other detectors may mark a
@@ -316,9 +381,10 @@ Use synthetic patterns only. Never put actual secret values in policy.
 Exceptions cover built-in `credential` assignments, non-blocking weak
 worker heuristics and eligible model `SECRET` predictions. Each finding
 is evaluated separately. Strong rules, signed links, blocked findings,
-Gitleaks, restricted paths and failures still count. **UUIDs and hashes
-can be credentials.** Leave them enabled for inspection unless the risk
-is acceptable. Short hashes have no general exemption.
+Gitleaks, restricted paths and failures still count. **A token can look
+exactly like a Git hash.** To retain those findings, use an explicit list
+without `git_hash` and avoid the `code` model profile. Short hashes have no
+general exemption.
 
 | Detector | Profile | Behavior |
 | --- | --- | --- |
@@ -430,7 +496,7 @@ The audit checks recorded turn starts, completed items, errors and turn diffs.
 BB masks the top-level `providerThreadId` when it is a UUID, preserving
 byte offsets. Identical values in messages or tool data still get inspected.
 It stores a cursor and up to 200 recent flags per thread with categories,
-event identifiers, source labels, positions and keyed comparison tags.
+event identifiers, source labels, positions, matching preset names and keyed comparison tags.
 The header separates unique matches from repeats. For example, three
 occurrences of one value show as **1 unique · 2 repeats**. Click **×3**
 in Review to expand the group and inspect or dismiss individual occurrences.
@@ -438,6 +504,13 @@ The group stays open as new matches arrive while at least one previous
 occurrence remains in the report.
 Active and suppressed matches are grouped separately. Inspection failures
 have their own count.
+
+**Active** and **Suppressed** show matching built-in preset names under each
+finding, even when those presets are disabled. A label describes the format.
+It does not change the decision or enable an exception. Use **Scan session
+history** to add labels to older reports after updating the CLI and plugin.
+For the same optional `presets` array in CLI findings, run
+`APG_SHOW_PRESETS=1 privacy-guard scan`. Unmatched findings omit the field.
 
 Grouping compares exact, case-sensitive matches across fields in the same
 thread. It ignores enclosing quotes from the assignment rule and counts

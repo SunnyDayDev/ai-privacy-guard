@@ -535,6 +535,78 @@ fn push_uses_each_commits_policy_not_the_index() {
 }
 
 #[test]
+fn fallback_presets_apply_only_without_an_active_list() {
+    use std::fs;
+    let repo = tempfile::tempdir().unwrap();
+    let d = repo.path();
+    let scan = |s: &str| run(d, &["scan", "--detector", "rules"], s).status.code();
+    let mode = "token=drwxr-xr-x@";
+    let path = "token=/tmp/demo";
+    let hash = format!("token={}", "ab12".repeat(10));
+    assert_eq!(scan(&hash), Some(0));
+    assert_eq!(scan(&format!("token='{}'", "cd34".repeat(16))), Some(0));
+    assert_eq!(scan(mode), Some(0));
+    assert_eq!(scan("token='os.getenv(\"DEMO\")'"), Some(0));
+    assert_eq!(scan("token='${{ secrets.DEMO }}'"), Some(0));
+    assert_eq!(scan("token=refs/heads/demo"), Some(0));
+    assert_eq!(scan(&format!("token=sha256:{}", "a".repeat(64))), Some(0));
+    for input in [
+        path,
+        "token=CHANGE_ME",
+        "token=abcdef1",
+        "token='   '",
+        "token=00000000-0000-4000-8000-000000000001",
+        &format!("token={}", "abC1".repeat(10)),
+        &format!("token={}", "a".repeat(41)),
+        &format!("Bearer {}", "a".repeat(40)),
+        "token=drwxr-xr-x@\npassword=SyntheticCanary",
+    ] {
+        assert_eq!(scan(input), Some(1));
+    }
+
+    checked(d, &["init", "-q"]);
+    let policy = |args: &[&str]| {
+        let out = run(d, &[&["git", "policy"][..], args].concat(), "");
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let config = d.join(".config/ai-privacy-guard");
+    fs::create_dir_all(&config).unwrap();
+    let personal = config.join("config.toml");
+    fs::write(&personal, "[ignore]\nregex=['demo-[0-9]+']").unwrap();
+    assert_eq!(scan(mode), Some(0));
+    assert_eq!(scan("token=demo-12"), Some(0));
+    let shared = ".ai-privacy-guard.toml";
+    fs::write(d.join(shared), "[ignore]\npresets=[]").unwrap();
+    checked(d, &["add", shared]);
+    let untrusted = policy(&[]);
+    assert_eq!(untrusted["pending_tuning"], true);
+    assert_eq!(untrusted["profiles"]["ignore_count"], 11);
+    assert_eq!(
+        untrusted["profiles"]["default_presets"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    assert_eq!(scan(mode), Some(0));
+    let trusted = policy(&["--trust", untrusted["blob"].as_str().unwrap()]);
+    assert_eq!(trusted["profiles"]["default_presets"], json!([]));
+    assert_eq!(trusted["profiles"]["ignore_count"], 1);
+    assert_eq!(scan(&hash), Some(1));
+    assert_eq!(scan(mode), Some(1));
+    assert_eq!(scan("token=demo-12"), Some(0));
+
+    fs::write(&personal, "[ignore]\npresets=['simple_file_path']").unwrap();
+    assert_eq!(scan(path), Some(0));
+    assert_eq!(scan(mode), Some(1));
+    policy(&["--revoke"]);
+    fs::write(&personal, "[ignore]\npresets=[]").unwrap();
+    assert_eq!(scan(mode), Some(1));
+    assert_eq!(scan(path), Some(1));
+}
+
+#[test]
 fn ignore_rules_are_bounded_exact_and_trusted() {
     use std::fs;
     let repo = tempfile::tempdir().unwrap();
@@ -560,6 +632,7 @@ fn ignore_rules_are_bounded_exact_and_trusted() {
             .success()
     );
     assert_eq!(scan(&input), Some(0));
+    assert_eq!(scan("token=drwxr-xr-x@"), Some(1));
     assert_eq!(scan("token=demo-1"), Some(0));
     let event = json!({"hook_event_name":"UserPromptSubmit","prompt":input});
     let hook = run(
@@ -648,8 +721,8 @@ fn format_presets_are_specific_and_case_sensitive() {
     fs::write(
         config.join("config.toml"),
         r#"[ignore]
-presets = ["git_hash", "git_short_hash", "git_ref", "checksum", "env_ref_extended",
-           "ci_ref", "template_ref", "placeholder", "docker_digest", "ulid"]
+presets = ["git_hash", "git_short_hash", "git_ref", "checksum", "env_ref_extended", "unix_permissions",
+           "ci_ref", "template_ref", "placeholder", "docker_digest", "ulid", "invisible_chars"]
 "#,
     )
     .unwrap();
@@ -658,6 +731,14 @@ presets = ["git_hash", "git_short_hash", "git_ref", "checksum", "env_ref_extende
         &"ab34".repeat(10),
         &"ab34".repeat(16),
         "refs/heads/feature/example",
+        "drwxr-xr-x@",
+        "drwxr-xr-x",
+        "-rw-r--r--",
+        "lrwxrwxrwx@",
+        "-rwsr-Sr--",
+        "drwxrwxrwt",
+        "drwxrwxr-T",
+        " \t\u{a0}\u{200b}\u{feff}",
         "os.getenv(\"DEMO\")",
         "os.environ[\"DEMO\"]",
         "System.getenv(\"DEMO\")",
@@ -665,6 +746,10 @@ presets = ["git_hash", "git_short_hash", "git_ref", "checksum", "env_ref_extende
         "${{ vars.DEMO }}",
         "{{ .Values.example }}",
         "<YOUR_TOKEN>",
+        "YOUR_SERVICE_TOKEN",
+        "<YOUR_ACCESS_TOKEN>",
+        "REPLACE_DATABASE_PASSWORD",
+        "<REPLACE_CLIENT_SECRET>",
         "CHANGE_ME",
         "REPLACE_WITH_PASSWORD",
         &format!("sha256:{}", "a".repeat(64)),
@@ -678,13 +763,163 @@ presets = ["git_hash", "git_short_hash", "git_ref", "checksum", "env_ref_extende
         "34Ea23BA",
         "34ea23ba",
         "refs/heads/",
+        "rwxr-xr-x",
+        "qrwxr-xr-x",
+        "drwxr-xr-x@@",
+        "drwxr-xr-x@extra",
+        "dwrxr-xr-x",
+        "drwtr-xr-x",
+        "drwxr-xr-s",
+        " \u{200b}!\u{feff} ",
+        "\u{200b}🔑\u{fe0f}",
         "os.getenv(\"DEMO\", \"fallback\")",
         "${{ secrets.DEMO || other }}",
         "{{ a + b }}",
         "CHANGE_ME_extra",
+        "YOUR_",
+        "YOUR__TOKEN",
+        "REPLACE_KEY_",
+        "YOUR_key",
+        "YOUR_KEY2",
+        "<YOUR_TOKEN",
+        "REPLACE_TOKEN>",
+        "<REPLACE_TOKEN> extra",
         "sha256:abcd",
         &"Z".repeat(26),
     ] {
         assert_eq!(scan(value), Some(1));
+    }
+}
+
+#[test]
+fn placeholder_filter_keeps_independent_detections() {
+    let home = tempfile::tempdir().unwrap();
+    let d = home.path();
+    let placeholder = "YOUR_SERVICE_TOKEN";
+    let scan = |prefix: &str| {
+        run(
+            d,
+            &["scan", "--detector", "rules"],
+            &format!("{prefix}{placeholder}"),
+        )
+        .status
+        .code()
+    };
+    assert_eq!(scan("token="), Some(1));
+    let config = d.join(".config/ai-privacy-guard");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[ignore]\npresets=['placeholder']",
+    )
+    .unwrap();
+    assert_eq!(scan("token="), Some(0));
+    assert_eq!(scan("Bearer "), Some(1));
+    assert_eq!(scan("https://example.test/?api_key="), Some(1));
+}
+
+#[test]
+fn file_path_is_an_opt_in_whole_value_exception() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let config = dir.join(".config/ai-privacy-guard");
+    let scan = |value: &str| {
+        run(dir, &["scan"], &format!("token='{value}'"))
+            .status
+            .code()
+    };
+    let path = "/private/tmp/SyntheticCanary";
+    assert_eq!(scan(path), Some(1));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[ignore]\npresets=['file_path']\n",
+    )
+    .unwrap();
+    for path in [
+        "/private/tmp/",
+        path,
+        "/tmp/demo.txt",
+        "/var/tmp/demo",
+        "/private/var/folders/ab/demo",
+        "/Users/demo/",
+        "/users/demo/src/test.rs",
+        "/home/пример/.config/demo",
+        "~/.cache/demo",
+        "/root/demo",
+        "/opt/bin/demo",
+        "/usr/local/bin/demo",
+        "/etc/hosts",
+    ] {
+        assert_eq!(scan(path), Some(0));
+    }
+    for value in [
+        "/Users//demo",
+        "/home/",
+        "/Users/name with spaces/demo",
+        "/tmp/../demo",
+        "prefix/tmp/demo",
+        "https://example.test/tmp/demo",
+        "/tmp/demo?key=value",
+        "/tmp/demo#fragment",
+        "/tmpx/demo",
+        "/unknown/demo",
+        "/tmp/demo extra",
+    ] {
+        assert_eq!(scan(value), Some(1));
+    }
+    let out = run(dir, &["scan"], &format!("token={path}\nBearer {path}"));
+    assert_eq!(out.status.code(), Some(1));
+    let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(body["decision"], "block");
+    assert_eq!(body["findings"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn file_path_modes_ignore_only_the_matching_finding() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let config = dir.join(".config/ai-privacy-guard");
+    std::fs::create_dir_all(&config).unwrap();
+    let scan = |text: &str| run(dir, &["scan"], text).status.code();
+    for preset in ["file_path", "simple_file_path", "full_file_path"] {
+        std::fs::write(
+            config.join("config.toml"),
+            format!("[ignore]\npresets=['{preset}']\n"),
+        )
+        .unwrap();
+        // The unquoted assignment rule reports only the first word.
+        assert_eq!(scan("token=/private/tmp/two path/some extra"), Some(0));
+        let input = "token=/tmp/demo password=SyntheticCanary";
+        let out = run(dir, &["scan"], input);
+        assert_eq!(out.status.code(), Some(1));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["findings"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            report["findings"][0]["start"],
+            input.find("SyntheticCanary").unwrap()
+        );
+        assert_eq!(
+            scan("token='/private/tmp/two path/some SyntheticCanary'"),
+            Some(1)
+        );
+        assert_eq!(scan("token=/private/tmp/two\n"), Some(0));
+        assert_eq!(scan("token='ref=/Users/demo/.cache/references;'"), Some(0));
+        assert_eq!(
+            scan("token='ref=/Users/demo/.cache/references; SyntheticCanary'"),
+            Some(1)
+        );
+        let extended = if preset == "full_file_path" {
+            Some(0)
+        } else {
+            Some(1)
+        };
+        assert_eq!(scan("token='/private/tmp/two path/some'"), extended);
+        assert_eq!(scan(r"token=C:\Users\demo\file.txt"), extended);
+        assert_eq!(scan("token=./src/main.rs"), extended);
+        assert_eq!(
+            scan("token='./two path/some' password=SyntheticCanary"),
+            Some(1)
+        );
     }
 }

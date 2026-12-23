@@ -150,6 +150,36 @@ struct Hit {
     end: usize,
 }
 
+fn secure_url_category(text: &str, hit: &Hit) -> Option<&'static str> {
+    const MARKERS: [&str; 6] = [
+        "token=",
+        "key=",
+        "sig=",
+        "signature=",
+        "secret=",
+        "password=",
+    ];
+    let span = text[hit.start..hit.end].to_ascii_lowercase();
+    if !MARKERS.iter().any(|marker| span.contains(marker)) {
+        return None;
+    }
+
+    // The worker can return just "token=", including inside a query.
+    // Refine the label only. Eligibility still uses the original hit.
+    let field = span.split_inclusive('=').next()?;
+    if !text[..hit.start].ends_with(['?', '&', '#'])
+        && !span.contains(['?', '&', '#'])
+        && field
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'='))
+        && MARKERS.contains(&field.rsplit('_').next()?)
+    {
+        Some("credential")
+    } else {
+        Some("signed_url")
+    }
+}
+
 fn worker_findings(
     scanner: &Scanner,
     bytes: &[u8],
@@ -194,21 +224,10 @@ fn worker_findings(
             "LICENSE_KEY" => "license_key",
             "OTP" => "otp",
             "SECURE_URL" => {
-                let url = text[h.start..h.end].to_ascii_lowercase();
-                if ![
-                    "token=",
-                    "key=",
-                    "sig=",
-                    "signature=",
-                    "secret=",
-                    "password=",
-                ]
-                .iter()
-                .any(|s| url.contains(s))
-                {
+                let Some(category) = secure_url_category(text, &h) else {
                     continue;
-                }
-                "signed_url"
+                };
+                category
             }
             "EMAIL" | "PERSON" | "PHONE" | "PRIVATE_DATE" | "ADDRESS" | "ACCOUNT_NUMBER"
             | "DOCUMENT_ID" => continue,
@@ -322,16 +341,18 @@ impl Scanner {
         }
         Ok(PathBuf::from(std::env::var_os("HOME").ok_or(())?).join(".local/bin/privacy-filter"))
     }
+    fn from_config(raw: &str) -> Result<Self, ()> {
+        let mut scanner: Self = toml::from_str(raw).map_err(|_| ())?;
+        scanner.personal = scanner.ignore.compile()?;
+        scanner.gitleaks_rules.validate()?;
+        scanner.effective = scanner.profiles.personal(&scanner.ignore);
+        Ok(scanner)
+    }
+
     pub fn load() -> Result<Self, ()> {
         let file = config_dir()?.join("config.toml");
         match std::fs::read_to_string(file) {
-            Ok(raw) => {
-                let mut scanner: Self = toml::from_str(&raw).map_err(|_| ())?;
-                scanner.personal = scanner.ignore.compile()?;
-                scanner.gitleaks_rules.validate()?;
-                scanner.effective = scanner.profiles.personal(scanner.ignore.len());
-                Ok(scanner)
-            }
+            Ok(raw) => Self::from_config(&raw),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             _ => Err(()),
         }
@@ -382,14 +403,10 @@ impl Scanner {
             if h.category != "credential" {
                 return true;
             }
-            let v = &text[h.start..h.end];
-            let value = match v.as_bytes() {
-                [q @ (b'\'' | b'"'), .., end] if q == end => &v[1..v.len() - 1],
-                _ => v,
-            };
+            let range = h.value_range(text);
             !self
                 .effective
-                .ignores(&self.personal, value, 0, value.len())
+                .ignores(&self.personal, text, range.start, range.end)
         });
         Ok(hits)
     }
@@ -432,6 +449,97 @@ fn rejects_partial_or_invalid_offsets() {
 }
 
 #[test]
+fn worker_url_assignments_keep_their_range_and_decision() {
+    let mut scanner = Scanner::from_config("[ignore]\nregex=['(?s).+']").unwrap();
+    let inspect = |s: &Scanner, prefix: &str, span: &str, suffix: &str, source: &str| {
+        let text = format!("{prefix}{span}{suffix}");
+        let start = prefix.len();
+        let end = start + span.len();
+        let hit = json!({"category":"SECURE_URL","rule_id":"url","source":source,"start":start,"end":end});
+        let batch = json!({"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000",
+            "items":[{"id":"1","status":"complete","findings":[hit]}]});
+        let results =
+            worker_findings(s, &serde_json::to_vec(&batch).unwrap(), &text, false, true).unwrap();
+        results
+            .into_iter()
+            .map(|h| {
+                assert_eq!((h.start, h.end), (start, end));
+                (h.category, h.decision)
+            })
+            .collect::<Vec<_>>()
+    };
+    for (span, suffix) in [
+        ("token=", "REPLACE_WITH_PASSWORD"),
+        ("token=CHANGE_ME", ""),
+        ("API_KEY=SyntheticCanary", ""),
+    ] {
+        assert_eq!(
+            inspect(&scanner, "📝 ", span, suffix, "model"),
+            [("credential", Decision::Review)]
+        );
+    }
+    for source in ["model", "rule"] {
+        for (prefix, span) in [
+            ("", "https://example.test/a?token=SyntheticCanary"),
+            ("", "example.test/a?X-Amz-Signature=SyntheticCanary"),
+            ("", "/link?api_key=SyntheticCanary"),
+            ("https://example.test/?", "token=SyntheticCanary"),
+            ("?a=b&", "key=SyntheticCanary"),
+            ("#", "access_token=SyntheticCanary"),
+        ] {
+            assert_eq!(
+                inspect(&scanner, prefix, span, "", source),
+                [("signed_url", Decision::Review)]
+            );
+        }
+        assert!(inspect(&scanner, "", "https://example.test/?page=1", "", source).is_empty());
+    }
+    scanner.effective.model = Model::Strict;
+    assert_eq!(
+        inspect(&scanner, "", "token=CHANGE_ME", "", "model"),
+        [("credential", Decision::Block)]
+    );
+}
+
+#[test]
+fn invisible_predictions_preserve_validation_and_neighboring_spans() {
+    let mut scanner = Scanner::default();
+    let blank = " ".repeat(36);
+    let invisible =
+        "\t\r\n\u{a0}\u{ad}\u{200b}\u{200c}\u{200d}\u{202e}\u{2060}\u{feff}\u{fe0f}\u{2800}";
+    let mixed = " \u{200b}X\u{200d} ";
+    let text = format!("📝{blank}{invisible}{mixed}");
+    let hit = |value: &str| {
+        let start = text.find(value).unwrap();
+        json!({"category":"SECRET","rule_id":"opf.secret","source":"model","start":start,"end":start+value.len()})
+    };
+    let inspect = |scanner: &Scanner, hits: Vec<serde_json::Value>| {
+        let batch = json!({"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000",
+            "items":[{"id":"1","status":"complete","findings":hits}]});
+        worker_findings(
+            scanner,
+            &serde_json::to_vec(&batch).unwrap(),
+            &text,
+            true,
+            false,
+        )
+    };
+    let hits = vec![hit(&blank), hit(invisible), hit(mixed)];
+    for model in [Model::Standard, Model::Contextual, Model::Code] {
+        scanner.effective.model = model;
+        let kept = inspect(&scanner, hits.clone()).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            (kept[0].start, kept[0].end),
+            (text.len() - mixed.len(), text.len())
+        );
+    }
+    assert!(inspect(&scanner, vec![hit(&blank), hit("")]).is_err());
+    scanner.effective.model = Model::Strict;
+    assert_eq!(inspect(&scanner, hits).unwrap().len(), 3);
+}
+
+#[test]
 fn profiles_filter_only_eligible_worker_findings() {
     let mut scanner = Scanner::default();
     let uuid = "00000000-0000-4000-8000-000000000001";
@@ -457,22 +565,60 @@ fn profiles_filter_only_eligible_worker_findings() {
     };
     let model =
         |s: &Scanner, text: &str, v: &str| inspect(s, text, v, "model", "SECRET", "opf.secret");
+    let mode = "drwxr-xr-x@";
+    let full = "a".repeat(40);
+    assert_eq!(model(&scanner, &full, &full), None);
+    let sha256 = "f".repeat(64);
+    assert_eq!(model(&scanner, &sha256, &sha256), None);
+    assert_eq!(model(&scanner, mode, mode), None);
+    assert_eq!(model(&scanner, "commit 34ea23ba", "34ea23ba"), None);
+    assert_eq!(
+        model(&scanner, "34ea23ba", "34ea23ba"),
+        Some(Decision::Review)
+    );
+    assert_eq!(
+        inspect(&scanner, mode, mode, "rule", "TOKEN", "entropy"),
+        None
+    );
+    assert_eq!(
+        inspect(&scanner, mode, mode, "rule", "TOKEN", "auth"),
+        Some(Decision::Review)
+    );
+    scanner.effective.model = Model::Strict;
+    assert_eq!(model(&scanner, mode, mode), Some(Decision::Block));
+    assert_eq!(model(&scanner, &full, &full), Some(Decision::Block));
+    scanner.effective.model = Model::Standard;
+    scanner.git.weak = Weak::Block;
+    assert_eq!(
+        inspect(&scanner, mode, mode, "rule", "TOKEN", "entropy"),
+        Some(Decision::Block)
+    );
+    scanner.git.weak = Weak::Review;
     let id = "0123456789";
     let report = format!("📝\nPrivacy Guard • token • blob {id} • line 4 • review\n");
     assert_eq!(model(&scanner, &report, id), None);
     assert_eq!(model(&scanner, id, id), Some(Decision::Review));
     assert_eq!(model(&scanner, uuid, uuid), Some(Decision::Review));
-    scanner.effective.model = toml::from_str::<Profiles>("model='contextual'")
-        .unwrap()
-        .model
-        .unwrap();
+    scanner = Scanner::from_config("[ignore]\npresets=['full_file_path']").unwrap();
+    assert_eq!(model(&scanner, mode, mode), Some(Decision::Review));
+    let path = "/private/tmp/two path/some";
+    assert_eq!(model(&scanner, path, path), None);
+    let checksum = format!("{}  {path}\n", "a".repeat(64));
+    assert_eq!(model(&scanner, &checksum, path), None);
+    for suffix in ["SyntheticCanary42", "Synthetic/Canary42"] {
+        let line = format!("{path} {suffix}");
+        assert_eq!(model(&scanner, &line, path), None);
+        assert_eq!(model(&scanner, &line, &line), Some(Decision::Review));
+        assert_eq!(model(&scanner, &line, suffix), Some(Decision::Review));
+    }
+    scanner = Scanner::from_config("[ignore]\npresets=[]\n[profiles]\nmodel='contextual'").unwrap();
+    assert_eq!(model(&scanner, mode, mode), Some(Decision::Review));
     assert_eq!(model(&scanner, uuid, uuid), Some(Decision::Review));
     assert_eq!(model(&scanner, "commit 34ea23ba", "34ea23ba"), None);
     assert_eq!(
         model(&scanner, "34ea23ba", "34ea23ba"),
         Some(Decision::Review)
     );
-    let full = "a".repeat(40);
     assert_eq!(model(&scanner, &full, &full), Some(Decision::Review));
     scanner.effective.model = Model::Code;
     for value in [
@@ -488,13 +634,8 @@ fn profiles_filter_only_eligible_worker_findings() {
         model(&scanner, "token=${DEMO}", "token=${DEMO}"),
         Some(Decision::Review)
     );
-    scanner.personal = Ignore {
-        presets: vec![crate::tuning::Preset::Uuid],
-        regex: vec![],
-    }
-    .compile()
-    .unwrap();
-    scanner.effective.model = Model::Strict;
+    scanner =
+        Scanner::from_config("[ignore]\npresets=['uuid']\n[profiles]\nmodel='strict'").unwrap();
     assert_eq!(model(&scanner, uuid, uuid), Some(Decision::Block));
     let rule = |s: &Scanner, r: &str| inspect(s, uuid, uuid, "rule", "TOKEN", r);
     assert_eq!(rule(&scanner, "entropy"), None);
@@ -508,8 +649,7 @@ fn contextual_presets_require_the_right_marker_and_complete_identifier() {
     let conf = r#"[ignore]
 presets = ["git_short_hash", "checksum"]
 "#;
-    let mut scanner: Scanner = toml::from_str(conf).unwrap();
-    scanner.personal = scanner.ignore.compile().unwrap();
+    let scanner = Scanner::from_config(conf).unwrap();
     let suppressed = |prefix: &str, v: &str, suffix: &str| {
         let start = prefix.len();
         scanner.effective.ignores_prediction(

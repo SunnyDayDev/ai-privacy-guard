@@ -16,6 +16,19 @@ pub struct Finding {
     pub end: usize,
     pub decision: Decision,
 }
+impl Finding {
+    // Only the built-in assignment rule includes a pair of enclosing quotes.
+    pub fn value_range(&self, text: &str) -> std::ops::Range<usize> {
+        if self.category == "credential"
+            && let [q @ (b'\'' | b'"'), .., end] = &text.as_bytes()[self.start..self.end]
+            && q == end
+        {
+            return self.start + 1..self.end - 1;
+        }
+        self.start..self.end
+    }
+}
+
 pub fn decide(hits: &[Finding]) -> Decision {
     if hits.iter().any(|h| h.decision == Decision::Block) {
         Decision::Block

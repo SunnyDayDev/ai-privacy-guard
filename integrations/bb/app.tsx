@@ -629,6 +629,17 @@ function ExposureGroup({
                 </button>
               )}
             </div>
+            {kind !== "incomplete" && issue.presets && (
+              <div
+                className="presets"
+                role="group"
+                aria-label="Matching presets"
+              >
+                {issue.presets.map((name) => (
+                  <span key={name}>{name}</span>
+                ))}
+              </div>
+            )}
             {collapsed && linked && (
               <small className="conflict" role="status">
                 Linked event #{linked.seq}

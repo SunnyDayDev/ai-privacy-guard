@@ -16,6 +16,14 @@ Enabled integrations MUST reject unapproved credentials and incomplete required 
 - **THEN** it rejects the prompt with a safe explanation
 - **AND** the explanation contains no original value
 
+#### Scenario: Distinguish an assignment from a signed link
+
+- **WHEN** a worker reports an otherwise actionable `SECURE_URL` span consisting of an ordinary assignment such as `token=CHANGE_ME` or the prefix `token=`
+- **THEN** the CLI reports a `credential` finding at the original byte range with the same decision
+- **AND** this classification grants no assignment or model exceptions
+- **AND** signed links and sensitive parameters immediately following a query or fragment delimiter keep the `signed_url` category
+- **AND** ordinary links without a sensitive marker remain outside agent findings
+
 #### Scenario: An outgoing message includes an attachment
 
 - **WHEN** a BB message contains an attachment without text or with clean text
@@ -57,6 +65,14 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** toggling context does not extend the ten-second reveal
 - **AND** Hide, loss of focus or expiry removes both the match and its context
 - **AND** the surrounding text stays out of plugin storage and RPC
+
+#### Scenario: Recognize built-in formats while reviewing an exposure
+
+- **WHEN** a finding matches one or more built-in presets, even if they are disabled
+- **THEN** BB shows the matching preset names beneath the occurrence in Active and Suppressed without requiring a reveal
+- **AND** recognition uses the same range, assignment quotes and contextual markers as ignore matching
+- **AND** labels contain only built-in names and change neither the decision nor the mention
+- **AND** older reports and inspection failures need no labels
 
 #### Scenario: Drag a finding into a BB draft
 
@@ -116,6 +132,21 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 
 The CLI MUST combine personal defaults with explicitly trusted project settings.
 
+#### Scenario: Apply a fallback when no preset list is specified
+
+- **WHEN** neither personal policy nor an active project policy defines `ignore.presets`
+- **THEN** eligible findings use `git_short_hash`, `git_ref`, `checksum`, `docker_digest`, `env_ref_extended`, `ci_ref`, `env_ref`, `redacted`, `unix_permissions` and `git_hash`
+- **AND** custom regexes, unrelated settings and untrusted project lists leave the fallback in place
+- **AND** paths, UUIDs, ULIDs, unmarked short hashes, templates and placeholders stay outside this fallback
+- **AND** Git policy reports the active fallback names and binds them to review identity
+
+#### Scenario: Use explicit preset lists instead of the fallback
+
+- **WHEN** either active policy specifies `ignore.presets`, including an empty array
+- **THEN** the guard combines only the explicit lists for preset exceptions
+- **AND** an empty project list keeps explicit personal exceptions and takes effect under the usual trust rules
+- **AND** independent detector profiles, built-in exclusions, mandatory blocks and failure handling still apply
+
 #### Scenario: Ignore a known format
 
 - **WHEN** a reviewable assignment, weak heuristic or model secret matches an enabled preset or Rust regex in full
@@ -123,19 +154,70 @@ The CLI MUST combine personal defaults with explicitly trusted project settings.
 - **AND** overlapping blocks, stronger worker rules, signed links, Gitleaks and inspection failures survive
 - **AND** unknown presets and invalid or excessive expressions fail inspection without echoing policy values
 
+#### Scenario: Filter findings made entirely of invisible characters
+
+- **WHEN** a validated model secret spans only Unicode whitespace, default-ignorable code points or the blank braille character
+- **THEN** the standard, contextual and code profiles omit that prediction and strict retains it
+- **AND** the `invisible_chars` preset labels remaining matches and allows explicit exceptions for reviewable assignments and non-blocking weak rules
+- **AND** any character outside this set prevents a match and the guard never removes characters from a mixed value
+- **AND** invalid ranges still fail inspection and neighboring findings retain their byte positions
+
+#### Scenario: Recognize placeholder names
+
+- **WHEN** a finding is `CHANGE_ME` or a name beginning with `YOUR_` or `REPLACE_` followed by one or more uppercase ASCII words separated by single underscores
+- **THEN** the guard labels it `placeholder` and also recognizes the prefixed names enclosed in one pair of angle brackets
+- **AND** empty words, unpaired brackets, digits, mixed case and extra text do not match
+- **AND** ignoring these values requires explicit opt-in and never removes an authorization block or signed URL finding
+
+#### Scenario: Recognize Unix file permissions
+
+- **WHEN** a finding consists of an `ls -l` file type and nine valid permission characters, optionally followed by one `@`
+- **THEN** the guard labels it `unix_permissions` and ignores eligible findings only when the preset is enabled
+- **AND** setuid, setgid and sticky flags match only in their respective execute positions
+- **AND** malformed modes and modes with extra text do not match
+
+#### Scenario: Recognize common file paths
+
+- **WHEN** the complete finding is a simple path under a supported temporary, home or system directory such as `/private/tmp/`, `/Users/demo/`, `/users/demo/` or `/home/demo/`
+- **THEN** both `simple_file_path` and `full_file_path` recognize it without accessing the filesystem
+- **AND** existing `file_path` settings select only `simple_file_path`
+- **AND** a finding that includes a URL, query string, empty username or parent traversal does not match
+- **AND** ignoring eligible path findings requires explicit opt-in
+
+#### Scenario: Recognize a path in a shell assignment
+
+- **WHEN** a finding includes a supported path with an optional ASCII shell variable name and `=` before it or a single `;` after it
+- **THEN** the same path presets apply to the entire finding for labeling and opt-in ignoring
+- **AND** a path containing spaces in a shell assignment must have matching quotes
+- **AND** invalid variable names, additional assignments, commands and trailing credentials in the finding prevent a match
+- **AND** the reported range stays unchanged and other presets still see the original value
+
+#### Scenario: Recognize directories with spaces and explicit path roots
+
+- **WHEN** a finding covers a supported Unix path, a Windows drive path or an explicit current-directory path beginning with `./` or `.\`
+- **THEN** only `full_file_path` adds Windows and current-directory paths and accepts single spaces inside one directory name followed by a separator
+- **AND** mixed separators, parent traversal and spaces in a final filename remain ineligible
+
+#### Scenario: Evaluate path findings independently of their surroundings
+
+- **WHEN** a detector flags just the path following a digest in checksum output or before other text
+- **THEN** both labeling and opt-in ignoring use only the reported value, even if the detector stopped at a space
+- **AND** a finding spanning both the path and an extra trailing word stays visible
+- **AND** a separate credential finding on the same line keeps its own decision
+
 #### Scenario: Audit BB metadata
 
 - **WHEN** the model flags the top-level provider thread UUID or the exact short blob ID in a Privacy Guard diagnostic
 - **THEN** default inspection omits that finding while preserving offsets and inspecting the same values elsewhere
-- **AND** ignoring arbitrary UUIDs and full Git hashes requires opt-in
+- **AND** ignoring arbitrary UUIDs requires opt-in
 
 #### Scenario: Distinguish references from arbitrary identifiers
 
 - **WHEN** a short lowercase hexadecimal identifier follows a Git commit, blob or checkout marker, or a digest follows a matching checksum label
 - **THEN** the contextual preset can ignore the exact identifier without exempting bare short strings, assignments or mixed-case hashes
-- **AND** the Git hash preset accepts only 40 or 64 lowercase hexadecimal digits
-- **AND** broad UUID, hash, ULID, template and placeholder formats require explicit opt-in
-- **AND** contextual model mode recognizes marked references and leaves bare UUIDs and full hashes visible
+- **AND** Git hash presets accept only ASCII `[0-9a-f]`, with 40 or 64 digits for full hashes and 7–12 for marked short hashes
+- **AND** default preset matching ignores full lowercase Git hashes even without a marker, unless a stronger rule or strict model policy applies
+- **AND** with an explicitly empty preset list, contextual model mode recognizes marked references and leaves bare UUIDs and full hashes visible
 - **AND** code mode additionally recognizes UUIDs and full lowercase Git hashes
 
 #### Scenario: Extend Gitleaks and select rules

@@ -279,6 +279,7 @@ export default function plugin(bb: BbPluginApi) {
                 const issue = {
                   ...(tag && { tag }),
                   kind: hit.category,
+                  ...(hit.presets && { presets: hit.presets }),
                   seq: row.seq,
                   location: locate(view, hit),
                 };

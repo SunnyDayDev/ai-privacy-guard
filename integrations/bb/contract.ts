@@ -1,4 +1,4 @@
-import { kinds, locationSchema } from "./exposure.ts";
+import { kinds, locationSchema, presetLabels } from "./exposure.ts";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { states } from "./guard.ts";
@@ -62,6 +62,7 @@ const issue = z.object({
   generation: z.number().int().nonnegative().optional(),
   group: z.number().int().nonnegative().optional(),
   location: locationSchema.optional(),
+  presets: presetLabels.optional(),
   kind: z.union([kinds, z.literal("incomplete")]),
 });
 export type Issue = z.infer<typeof issue>;

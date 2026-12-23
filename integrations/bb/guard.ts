@@ -1,4 +1,9 @@
-import { categoryLabel, kinds, locationSchema } from "./exposure.ts";
+import {
+  categoryLabel,
+  kinds,
+  locationSchema,
+  presetLabels,
+} from "./exposure.ts";
 import { evaluate, type Detector } from "./policy.ts";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
@@ -24,6 +29,7 @@ const reply = z
       z
         .object({
           category: kinds,
+          presets: presetLabels.optional(),
           start: z.number().int().nonnegative(),
           end: z.number().int().positive(),
           decision: z.enum(["block", "review"]),
@@ -38,15 +44,16 @@ export function execute(
   input: string,
   cwd: string,
   timeout: number,
-  exe = binary,
+  showPresets = false,
 ): Promise<{ code: number; body: unknown }> {
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error("Guard unavailable"));
     const child = execFile(
-      exe,
+      binary,
       args,
       {
         cwd,
+        ...(showPresets && { env: { ...process.env, APG_SHOW_PRESETS: "1" } }),
         timeout,
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 1024,
@@ -78,7 +85,7 @@ async function inspect(
     detector === "configured" ? ["scan"] : ["scan", "--detector", detector];
   const timeout = interactive ? (detector === "model" ? 2000 : 1200) : 8000;
   if (Buffer.byteLength(text) > 524288) throw new Error("Limit");
-  const { code, body } = await execute(args, text, cwd, timeout);
+  const { code, body } = await execute(args, text, cwd, timeout, !interactive);
   const r = reply.parse(body);
   const bytes = Buffer.from(text);
   if (

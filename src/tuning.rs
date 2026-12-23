@@ -19,14 +19,25 @@ pub enum Preset {
     Ulid,
     EnvRef,
     Redacted,
+    #[serde(alias = "file_path")]
+    SimpleFilePath,
+    FullFilePath,
+    UnixPermissions,
+    InvisibleChars,
 }
+
+const INVISIBLE_CHARS: &str = r"[\s\p{Default_Ignorable_Code_Point}\x{2800}]+";
 
 impl Preset {
     fn pattern(self) -> Option<&'static str> {
         Some(match self {
-            Self::GitShortHash | Self::Checksum => return None,
+            Self::GitShortHash | Self::Checksum | Self::SimpleFilePath | Self::FullFilePath => {
+                return None;
+            }
             Self::Uuid => r"(?i:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
             Self::GitHash => r"[0-9a-f]{40}|[0-9a-f]{64}",
+            Self::UnixPermissions => r"[-bcdlps](?:[r-][w-][xsS-]){2}[r-][w-][xtT-]@?",
+            Self::InvisibleChars => INVISIBLE_CHARS,
             Self::GitRef => {
                 r"refs/(?:heads|tags|remotes)/[A-Za-z0-9_][A-Za-z0-9_-]*(?:[./][A-Za-z0-9_-]+)*"
             }
@@ -42,7 +53,7 @@ impl Preset {
                 r"\{\{[ \t]*\.?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*[ \t]*\}\}"
             }
             Self::Placeholder => {
-                r"CHANGE_ME|(?:<YOUR_(?:TOKEN|PASSWORD|SECRET|API_KEY)>|REPLACE_WITH_(?:TOKEN|PASSWORD|SECRET|API_KEY))"
+                r"CHANGE_ME|(?:YOUR|REPLACE)(?:_[A-Z]+)+|<(?:YOUR|REPLACE)(?:_[A-Z]+)+>"
             }
             Self::DockerDigest => r"sha256:[0-9a-f]{64}",
             Self::Ulid => r"[0-7][0-9A-HJKMNP-TV-Z]{25}",
@@ -51,68 +62,184 @@ impl Preset {
     }
 }
 
+fn anchored(pattern: &str) -> String {
+    format!(r"\A(?:{pattern})\z")
+}
+
+fn file_path_presets(value: &str) -> &'static [Preset] {
+    use Preset::{FullFilePath, SimpleFilePath};
+    static VARIABLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]{0,63}\z").unwrap());
+    const ROOTS: &[&str] = &[
+        "/private/tmp/",
+        "/private/var/folders/",
+        "/tmp/",
+        "/var/tmp/",
+        "/root/",
+        "/etc/",
+        "/usr/",
+        "/opt/",
+        "~/",
+    ];
+    // A worker can include the shell assignment in its span. Only strip
+    // syntax at the edges, leaving the full path grammar to check the rest.
+    let value = value.strip_suffix(';').unwrap_or(value);
+    let value = match value.split_once('=') {
+        None => value,
+        Some((name, path)) if VARIABLE.is_match(name) => match path.as_bytes() {
+            [q @ (b'\'' | b'"'), .., end] if q == end => &path[1..path.len() - 1],
+            _ if !path.contains(' ') => path,
+            _ => return &[],
+        },
+        _ => return &[],
+    };
+    let (separator, simple) = match value.as_bytes() {
+        [b'.', sep @ (b'/' | b'\\'), _, ..] => (*sep as char, false),
+        [drive, b':', sep @ (b'/' | b'\\'), ..] if drive.is_ascii_alphabetic() => {
+            (*sep as char, false)
+        }
+        _ => {
+            let home = ["/Users/", "/users/", "/home/"].iter().any(|root| {
+                value
+                    .strip_prefix(root)
+                    .is_some_and(|tail| tail.contains('/'))
+            });
+            if !home && !ROOTS.iter().any(|root| value.starts_with(root)) {
+                return &[];
+            }
+            ('/', true)
+        }
+    };
+    let mut spaced_directory = false;
+    for segment in value.split_inclusive(separator).skip(1) {
+        let part = segment.strip_suffix(separator).unwrap_or(segment);
+        if matches!(part, "" | "." | "..")
+            || !part
+                .chars()
+                .all(|c| c.is_alphanumeric() || "._-+@ ".contains(c))
+        {
+            return &[];
+        }
+        if part.contains(' ') {
+            // A second spaced component could be a credential containing '/'.
+            if spaced_directory
+                || !segment.ends_with(separator)
+                || part.starts_with(' ')
+                || part.ends_with(' ')
+                || part.contains("  ")
+            {
+                return &[];
+            }
+            spaced_directory = true;
+        }
+    }
+    if simple && !spaced_directory {
+        &[SimpleFilePath, FullFilePath]
+    } else {
+        &[FullFilePath]
+    }
+}
+
+// Only built-ins have public names. Never label a user's custom expressions.
+pub fn matching_presets(text: &str, start: usize, end: usize) -> Vec<Preset> {
+    use Preset::*;
+    const FORMATS: &[Preset] = &[
+        Uuid,
+        GitHash,
+        GitRef,
+        EnvRefExtended,
+        CiRef,
+        TemplateRef,
+        Placeholder,
+        DockerDigest,
+        Ulid,
+        EnvRef,
+        Redacted,
+        UnixPermissions,
+        InvisibleChars,
+    ];
+    static PATTERNS: LazyLock<RegexSet> = LazyLock::new(|| {
+        RegexSet::new(FORMATS.iter().map(|p| anchored(p.pattern().unwrap()))).unwrap()
+    });
+    let value = &text[start..end];
+    let mut matched: Vec<_> = PATTERNS.matches(value).iter().map(|i| FORMATS[i]).collect();
+    matched.extend(contextual_preset(text, start, end));
+    matched.extend_from_slice(file_path_presets(value));
+    matched
+}
+
 #[derive(Clone, Default)]
 pub struct Matchers {
     values: RegexSet,
     short_hash: bool,
     checksum: bool,
+    file_path: Option<Preset>,
 }
 
 impl Matchers {
     fn matches(&self, text: &str, start: usize, end: usize) -> bool {
         let value = &text[start..end];
-        if self.values.is_match(value) {
-            return true;
-        }
-        // Only accept standalone fields, with the label on the same line.
-        if !(self.short_hash || self.checksum)
-            || text
-                .as_bytes()
-                .get(end)
-                .is_some_and(|b| !b.is_ascii_whitespace())
-            || !value
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return false;
-        }
-        let line = text.as_bytes()[..start]
-            .iter()
-            .rev()
-            .take(40)
-            .take_while(|&&b| b != b'\n')
-            .count();
-        if line == 40 {
-            return false;
-        }
-        let prefix = text[start - line..start].trim_start_matches([' ', '\t']);
-        if self.short_hash
-            && (7..=12).contains(&value.len())
-            && matches!(prefix, "commit " | "blob " | "git checkout ")
+        if self.values.is_match(value)
+            || self
+                .file_path
+                .is_some_and(|p| file_path_presets(value).contains(&p))
         {
             return true;
         }
-        if !self.checksum {
+        if !self.short_hash && !self.checksum {
             return false;
         }
-        let label = prefix.trim_end_matches([' ', '\t']);
-        let Some(label) = label.strip_suffix([':', '=']) else {
-            return false;
-        };
-        matches!(
-            (label.trim_end().to_ascii_lowercase().as_str(), value.len()),
-            ("md5", 32)
-                | ("sha1" | "sha-1", 40)
-                | ("sha256" | "sha-256", 64)
-                | ("sha512" | "sha-512", 128)
-        )
+        match contextual_preset(text, start, end) {
+            Some(Preset::GitShortHash) => self.short_hash,
+            Some(Preset::Checksum) => self.checksum,
+            _ => false,
+        }
     }
+}
+
+fn contextual_preset(text: &str, start: usize, end: usize) -> Option<Preset> {
+    let value = &text[start..end];
+    // Only accept standalone fields, with the label on the same line.
+    if text
+        .as_bytes()
+        .get(end)
+        .is_some_and(|b| !b.is_ascii_whitespace())
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let line = text.as_bytes()[..start]
+        .iter()
+        .rev()
+        .take(40)
+        .take_while(|&&b| b != b'\n')
+        .count();
+    if line == 40 {
+        return None;
+    }
+    let prefix = text[start - line..start].trim_start_matches([' ', '\t']);
+    if (7..=12).contains(&value.len()) && matches!(prefix, "commit " | "blob " | "git checkout ") {
+        return Some(Preset::GitShortHash);
+    }
+    let label = prefix.trim_end_matches([' ', '\t']);
+    let label = label.strip_suffix([':', '='])?;
+    matches!(
+        (label.trim_end().to_ascii_lowercase().as_str(), value.len()),
+        ("md5", 32)
+            | ("sha1" | "sha-1", 40)
+            | ("sha256" | "sha-256", 64)
+            | ("sha512" | "sha-512", 128)
+    )
+    .then_some(Preset::Checksum)
 }
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ignore {
-    pub presets: Vec<Preset>,
+    // An explicit empty list opts out of the fallback.
+    pub presets: Option<Vec<Preset>>,
     pub regex: Vec<String>,
 }
 
@@ -133,7 +260,7 @@ pub fn validate_expression(pattern: &str) -> Result<(), ()> {
 
 impl Ignore {
     pub fn len(&self) -> usize {
-        self.presets.len() + self.regex.len()
+        self.presets.as_ref().map_or(0, Vec::len) + self.regex.len()
     }
     pub fn compile(&self) -> Result<Matchers, ()> {
         if self.len() > 32 {
@@ -142,20 +269,23 @@ impl Ignore {
         for pattern in &self.regex {
             validate_expression(pattern)?;
         }
-        let patterns = self
-            .presets
+        let presets = self.presets.as_deref().unwrap_or_default();
+        let patterns = presets
             .iter()
             .filter_map(|p| p.pattern())
             .chain(self.regex.iter().map(String::as_str))
-            .map(|s| format!(r"\A(?:{s})\z"));
+            .map(anchored);
         let values = RegexSetBuilder::new(patterns)
             .size_limit(1024 * 1024)
             .build()
             .map_err(|_| ())?;
         Ok(Matchers {
             values,
-            short_hash: self.presets.contains(&Preset::GitShortHash),
-            checksum: self.presets.contains(&Preset::Checksum),
+            short_hash: presets.contains(&Preset::GitShortHash),
+            checksum: presets.contains(&Preset::Checksum),
+            file_path: [Preset::FullFilePath, Preset::SimpleFilePath]
+                .into_iter()
+                .find(|p| presets.contains(p)),
         })
     }
 }
@@ -185,66 +315,71 @@ pub struct Profiles {
     pub gitleaks: Option<Gitleaks>,
 }
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Effective {
     pub model: Model,
     pub gitleaks: Gitleaks,
     pub ignore_count: usize,
+    default_presets: &'static [Preset],
     #[serde(skip)]
     project: Matchers,
 }
 
-impl Profiles {
-    pub fn personal(self, count: usize) -> Effective {
-        Effective {
-            model: self.model.unwrap_or_default(),
-            gitleaks: self.gitleaks.unwrap_or_default(),
-            ignore_count: count,
-            ..Default::default()
-        }
-    }
+const CONTEXTUAL_PRESETS: &[Preset] = &[
+    Preset::GitShortHash,
+    Preset::GitRef,
+    Preset::Checksum,
+    Preset::DockerDigest,
+    Preset::EnvRefExtended,
+    Preset::CiRef,
+    Preset::EnvRef,
+    Preset::Redacted,
+];
 
-    pub fn resolve(
-        self,
-        project: Self,
-        ignore: &Ignore,
-        personal_count: usize,
-    ) -> Result<Effective, ()> {
-        Ok(Effective {
-            model: project.model.or(self.model).unwrap_or_default(),
-            gitleaks: project.gitleaks.or(self.gitleaks).unwrap_or_default(),
-            ignore_count: personal_count + ignore.len(),
-            project: ignore.compile()?,
-        })
+static DEFAULT_PRESETS: LazyLock<Vec<Preset>> = LazyLock::new(|| {
+    [
+        CONTEXTUAL_PRESETS,
+        &[Preset::UnixPermissions, Preset::GitHash],
+    ]
+    .concat()
+});
+
+fn builtins(presets: &[Preset]) -> Matchers {
+    Ignore {
+        presets: Some(presets.to_vec()),
+        regex: vec![],
+    }
+    .compile()
+    .unwrap()
+}
+
+static DEFAULTS: LazyLock<Matchers> = LazyLock::new(|| builtins(&DEFAULT_PRESETS));
+static CONTEXTUAL: LazyLock<Matchers> = LazyLock::new(|| builtins(CONTEXTUAL_PRESETS));
+static IDENTIFIERS: LazyLock<Matchers> =
+    LazyLock::new(|| builtins(&[Preset::Uuid, Preset::GitHash]));
+
+impl Default for Effective {
+    fn default() -> Self {
+        Profiles::default().personal(&Ignore::default())
     }
 }
 
-static CONTEXTUAL: LazyLock<Matchers> = LazyLock::new(|| {
-    Ignore {
-        presets: vec![
-            Preset::GitShortHash,
-            Preset::GitRef,
-            Preset::Checksum,
-            Preset::DockerDigest,
-            Preset::EnvRefExtended,
-            Preset::CiRef,
-            Preset::EnvRef,
-            Preset::Redacted,
-        ],
-        regex: vec![],
+impl Profiles {
+    pub fn personal(self, ignore: &Ignore) -> Effective {
+        let default_presets: &[Preset] = if ignore.presets.is_none() {
+            &DEFAULT_PRESETS
+        } else {
+            &[]
+        };
+        Effective {
+            model: self.model.unwrap_or_default(),
+            gitleaks: self.gitleaks.unwrap_or_default(),
+            ignore_count: ignore.len() + default_presets.len(),
+            default_presets,
+            project: Matchers::default(),
+        }
     }
-    .compile()
-    .unwrap()
-});
-
-static IDENTIFIERS: LazyLock<Matchers> = LazyLock::new(|| {
-    Ignore {
-        presets: vec![Preset::Uuid, Preset::GitHash],
-        regex: vec![],
-    }
-    .compile()
-    .unwrap()
-});
+}
 
 static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -255,8 +390,22 @@ static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 impl Effective {
+    pub fn with_project(mut self, project: Profiles, ignore: &Ignore) -> Result<Self, ()> {
+        self.project = ignore.compile()?;
+        self.model = project.model.unwrap_or(self.model);
+        self.gitleaks = project.gitleaks.unwrap_or(self.gitleaks);
+        if ignore.presets.is_some() {
+            self.ignore_count -= self.default_presets.len();
+            self.default_presets = &[];
+        }
+        self.ignore_count += ignore.len();
+        Ok(self)
+    }
+
     pub fn ignores(&self, personal: &Matchers, text: &str, start: usize, end: usize) -> bool {
-        personal.matches(text, start, end) || self.project.matches(text, start, end)
+        personal.matches(text, start, end)
+            || self.project.matches(text, start, end)
+            || (!self.default_presets.is_empty() && DEFAULTS.matches(text, start, end))
     }
 
     pub fn ignores_prediction(
@@ -269,9 +418,13 @@ impl Effective {
         if self.model == Model::Strict {
             return false;
         }
+        static INVISIBLE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&anchored(INVISIBLE_CHARS)).unwrap());
         let value = &text[start..end];
-        if self.ignores(personal, text, start, end)
-            || (matches!(self.model, Model::Contextual | Model::Code)
+        if INVISIBLE.is_match(value)
+            || self.ignores(personal, text, start, end)
+            || (self.default_presets.is_empty()
+                && matches!(self.model, Model::Contextual | Model::Code)
                 && CONTEXTUAL.matches(text, start, end))
             || (self.model == Model::Code && IDENTIFIERS.matches(text, start, end))
         {
@@ -295,5 +448,155 @@ impl Effective {
         text.get(start - left..end + right)
             .and_then(|line| DIAGNOSTIC.captures(line))
             .is_some_and(|c| c.get(1).unwrap().start() == left)
+    }
+}
+
+#[test]
+fn preset_labels_use_lowercase_hex_and_preserve_context() {
+    let labels = |prefix: &str, value: &str| {
+        let text = format!("{prefix}{value}");
+        serde_json::to_value(matching_presets(&text, prefix.len(), text.len())).unwrap()
+    };
+    for n in [40, 64] {
+        let full = "a".repeat(n);
+        assert_eq!(labels("", &full), serde_json::json!(["git_hash"]));
+        for bad in ["A", "g", "-", "９"] {
+            assert_eq!(
+                labels("", &full.replacen('a', bad, 1)),
+                serde_json::json!([])
+            );
+        }
+    }
+    assert_eq!(
+        labels("📝\nSHA1: ", &"a".repeat(40)),
+        serde_json::json!(["git_hash", "checksum"])
+    );
+    for n in [7, 12] {
+        assert_eq!(
+            labels("commit ", &"f".repeat(n)),
+            serde_json::json!(["git_short_hash"])
+        );
+    }
+    for value in ["abcdef", "abcdef0123456", "abcdeF1", "abcdefg", "abcde-1"] {
+        assert_eq!(labels("commit ", value), serde_json::json!([]));
+    }
+    assert_eq!(labels("token=", "abcdef1"), serde_json::json!([]));
+}
+
+#[test]
+fn unix_permissions_require_a_complete_mode() {
+    let mode = "drwxr-xr-x@";
+    let line = format!("  {mode}  2 demo staff");
+    assert_eq!(
+        serde_json::to_value(matching_presets(&line, 2, 2 + mode.len())).unwrap(),
+        serde_json::json!(["unix_permissions"])
+    );
+    assert!(matching_presets(&line, 2, line.len()).is_empty());
+}
+
+#[test]
+fn shell_path_assignments_match_as_a_whole() {
+    let path = format!(
+        "/Users/demo/.local/cache/{}/skills/demo/references",
+        "ab".repeat(32)
+    );
+    let labels =
+        |value: &str| serde_json::to_value(matching_presets(value, 0, value.len())).unwrap();
+    let both = serde_json::json!(["simple_file_path", "full_file_path"]);
+    for value in [
+        format!("ref={path};"),
+        format!("_dir2={path}"),
+        format!("{path};"),
+    ] {
+        assert_eq!(labels(&value), both);
+    }
+    assert_eq!(
+        labels("ref=./docs/spec.md;"),
+        serde_json::json!(["full_file_path"])
+    );
+    assert_eq!(
+        labels("ref='/tmp/two words/demo';"),
+        serde_json::json!(["full_file_path"])
+    );
+    for value in [
+        "1ref=/tmp/demo;",
+        "a-b=/tmp/demo;",
+        "=/tmp/demo;",
+        "ref=other=/tmp/demo;",
+        "ref=/tmp/demo;;",
+        "ref=/tmp/demo; echo",
+        "ref=/tmp/demo;token=example",
+        "ref=/tmp/demo extra",
+        "ref=/tmp/demo?key=example;",
+        "ref=/tmp/../demo;",
+        "ref=/tmp/demo extra/path;",
+        "ref='/tmp/demo;",
+        "ref=/tmp/demo; extra/path",
+    ] {
+        assert_eq!(labels(value), serde_json::json!([]));
+    }
+    assert_eq!(
+        labels(&format!("ref={};", "a".repeat(40))),
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn file_path_presets_use_only_the_reported_span() {
+    let labels = |text: &str, value: &str| {
+        let start = text.find(value).unwrap();
+        serde_json::to_value(matching_presets(text, start, start + value.len())).unwrap()
+    };
+    let simple = "/Users/demo/.local/share/sample/v0.3.0+local.7/bin/demo";
+    let both = serde_json::json!(["simple_file_path", "full_file_path"]);
+    assert_eq!(labels(simple, simple), both);
+    assert_eq!(
+        labels(&format!("{}  {simple}\n", "a".repeat(64)), simple),
+        both
+    );
+    assert_eq!(labels(&format!("📄 {simple} extra"), simple), both);
+    for path in [
+        "/Users/demo/Library/Application Support/test/",
+        "/private/tmp/two path/file.txt",
+        r"C:\Users\demo\My Files\test.txt",
+        "d:/work/project/main.rs",
+        "./src/main.rs",
+        r".\src\main.rs",
+    ] {
+        assert_eq!(labels(path, path), serde_json::json!(["full_file_path"]));
+    }
+    for text in [
+        "/private/tmp/two path/some <secret>",
+        "/private/tmp/two path/some SyntheticCanary",
+        "/private/tmp/two path/some more.txt",
+    ] {
+        assert_eq!(labels(text, text), serde_json::json!([]));
+        assert_eq!(labels(text, "/private/tmp/two"), both);
+        assert_eq!(
+            labels(text, "/private/tmp/two path/some"),
+            serde_json::json!(["full_file_path"])
+        );
+    }
+    for value in [
+        "https://example.test/tmp/demo",
+        "src/main.rs",
+        "./",
+        "../src/main.rs",
+        "./tmp/../demo",
+        "./a//demo",
+        r"C:\tmp\..\demo",
+        r"C:demo",
+        r"C:\tmp/demo",
+        r"\\server\share",
+        "./a  b/file",
+        "./a /file",
+        "./ a/file",
+        "./a\tb/file",
+        "./a\nb/file",
+        "./a?token=test",
+        "./a#token",
+        "/home//test",
+    ] {
+        assert_eq!(labels(value, value), serde_json::json!([]));
     }
 }

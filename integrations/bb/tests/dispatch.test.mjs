@@ -28,7 +28,8 @@ symlinkSync(
 test("plugin rejects a synthetic key, preserves metadata and links the event", async (t) => {
   const { default: plugin } = await import("../server.ts");
   const fixture = "Test" + "Only123abc";
-  const text = "📝 sample\nDB_PASSWORD: " + fixture + "\nTOKEN=anotherExample";
+  const path = "/private/tmp/" + fixture;
+  const text = `📝 sample\nDB_PASSWORD: '${path}'\nTOKEN=anotherExample`;
   const { bb, harness } = createFakePluginHost({
     pluginId: "ai-privacy-guard",
     settings: { enabled: true },
@@ -82,6 +83,8 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
   assert.equal(first.kind, "credential");
   assert.equal(first.location.source, "Tool output");
   assert.equal(first.location.line, 2);
+  assert.deepEqual(first.presets, ["simple_file_path", "full_file_path"]);
+  assert.equal(second.presets, undefined);
   assert.equal(second.location.line, 3);
   const { findingMention } = await import("../exposure.ts");
   const mention = findingMention("t", first);
@@ -91,6 +94,7 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
   assert.match(context, /@thread:t#msg=21/);
   assert.ok(context.includes("byte " + first.location.start));
   assert.ok(context.includes("[SECRET]"));
+  assert.ok(!context.includes("file_path"));
   assert.ok(!context.includes("DB_PASSWORD") && !context.includes(fixture));
   await assert.rejects(provider.resolve(mention.id + "invalid"));
   const prompt = "🔍 @" + mention.label;
@@ -139,6 +143,21 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
   assert.deepEqual(await harness.callRpc("counts", { ids: ["t"] }), {
     t: { unique: 2, repeats: 0, failures: 0, incomplete: false },
   });
+});
+
+test("preset labels accept only distinct built-in names", async () => {
+  const { presetLabels } = await import("../exposure.ts");
+  assert.ok(presetLabels.safeParse(["git_hash", "checksum"]).success);
+  assert.ok(presetLabels.safeParse(["unix_permissions"]).success);
+  assert.ok(presetLabels.safeParse(["invisible_chars"]).success);
+  for (const labels of [
+    [],
+    ["unknown"],
+    ["uuid", "uuid"],
+    ["full_file_path", "/tmp/demo"],
+  ]) {
+    assert.equal(presetLabels.safeParse(labels).success, false);
+  }
 });
 
 test("project setup uses the host and rejects stale paths", async (t) => {

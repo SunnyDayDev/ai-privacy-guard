@@ -132,6 +132,19 @@
 .apg .occurrence span {
   white-space: nowrap;
 }
+.apg .presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.apg .presets span {
+  font:
+    11px/1.6 ui-monospace,
+    monospace;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
 .apg .multiplicity {
   font-variant-numeric: tabular-nums;
   border-color: #d68a2770;
