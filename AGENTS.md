@@ -5,6 +5,17 @@ Use English in the repository. Keep the public CLI usable without BB.
 For policy changes, update OpenSpec scenarios first. Write a failing synthetic test,
 then implement, refactor and verify. Keep changes small and focused.
 
+## Git workflow
+
+- Keep `main` protected. Start each feature on a separate branch from the
+  latest `main`. Bring changes into `main` only through a GitHub pull request.
+- Run the relevant checks and describe the behavior, tests and remaining
+  risks in the PR. Never push directly to `main` or bypass its protection.
+- Keep pushes and releases explicit. Opening a PR does not authorize merging
+  it or publishing a release.
+
+## Engineering
+
 - Use the domain terms Finding, Decision, inspection and exposure consistently.
   Keep policy pure. Put process, filesystem and SDK access in adapters.
 - Only inspect data intentionally delivered to a boundary. Never open a target
@@ -16,4 +27,4 @@ then implement, refactor and verify. Keep changes small and focused.
   cargo fmt. Document public behavior changes and residual risks.
 - Run the checks in README before release. Use disposable repositories for
   init and synthetic events for integration tests. Never enable hooks on a
-  developer's projects as part of testing. Keep releases and pushes explicit.
+  developer's projects as part of testing.
