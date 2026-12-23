@@ -1,3 +1,4 @@
+mod daemon;
 mod domain;
 mod git;
 mod hooks;
@@ -35,7 +36,12 @@ enum Action {
         #[arg(value_delimiter = ',', default_value = "git,codex,claude")]
         targets: Vec<setup::Target>,
     },
-    /// Show managed hook registrations for this directory.
+    /// Manage the optional persistent model connection.
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommand,
+    },
+    /// Show project hooks and the per-user daemon state.
     Status,
     /// Read an agent lifecycle event on stdin.
     Hook { host: Host, event: String },
@@ -44,6 +50,20 @@ enum Action {
         #[arg(default_value = "staged")]
         stage: String,
     },
+}
+#[derive(Subcommand)]
+enum DaemonCommand {
+    /// Automatically start on the next matching CLI model request.
+    Enable,
+    /// Disable automatic startup without closing a running connection.
+    Disable,
+    /// Start a persistent connection using the configured worker.
+    Start,
+    /// Report daemon state without starting it.
+    Status,
+    /// Close the connection and stop the daemon without stopping Docker.
+    #[command(visible_alias = "kill")]
+    Stop,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum Detector {
@@ -85,6 +105,17 @@ fn run() -> Result<u8, ()> {
         Action::Git { stage } => git::check(&stage),
         Action::Init { targets } => setup::configure(&targets),
         Action::Status => setup::configure(&[]),
+        Action::Daemon { command } => {
+            match command {
+                DaemonCommand::Enable => setup::set_autostart(true)?,
+                DaemonCommand::Disable => setup::set_autostart(false)?,
+                DaemonCommand::Start => daemon::start(&Scanner::load()?.daemon_path()?)?,
+                DaemonCommand::Status => (),
+                DaemonCommand::Stop => daemon::stop()?,
+            }
+            println!("{}", setup::daemon_status());
+            Ok(0)
+        }
     }
 }
 fn main() -> ExitCode {

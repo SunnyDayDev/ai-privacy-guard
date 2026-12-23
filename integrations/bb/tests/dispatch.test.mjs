@@ -284,3 +284,19 @@ test("strict failure cannot be forced and rules fallback is visible", async (t) 
     );
   }
 });
+
+test("project hook status accepts a CLI with or without a daemon", async () => {
+  const { hookStatus } = await import("../guard.ts");
+  const hooks = {
+    codex: "installed",
+    claude: "missing",
+    "pre-commit": "conflict",
+    "pre-push": "installed",
+  };
+  assert.deepEqual(hookStatus.parse(hooks), hooks);
+  assert.deepEqual(
+    hookStatus.parse({ ...hooks, daemon: "running", autostart: true }),
+    hooks,
+  );
+  assert(!hookStatus.safeParse({ ...hooks, claude: "running" }).success);
+});

@@ -14,10 +14,10 @@ macOS or Linux, ARM64 or x86-64. Review [the installer](install.sh) before
 running it. The CLI needs neither Node nor Docker for its built-in rules.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.2.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.3.0/install.sh | sh
 ```
 
-The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.2.0),
+The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.3.0),
 then replaces `~/.local/bin/privacy-guard`. These checks detect download
 corruption. They rely on the integrity of the release account. Binaries
 are not notarized. You can also [build from source](#build-and-test).
@@ -30,7 +30,7 @@ are installed until you choose a folder.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-privacy-guard --version  # privacy-guard 0.2.0
+privacy-guard --version  # privacy-guard 0.3.0
 # From the root of a trusted Git checkout
 privacy-guard init
 privacy-guard status
@@ -99,7 +99,7 @@ Tested with the BB 0.52 SDK (0.6.255). Install the CLI at
 manage projects. You can add the plugin separately with Git on PATH.
 
 ```sh
-bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.2.0 --plugin ai-privacy-guard
+bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.3.0 --plugin ai-privacy-guard
 ```
 
 1. Open **Privacy → Project hooks** in the thread side panel. Check the
@@ -199,6 +199,44 @@ must succeed. No input is sent to a cloud model. A slow worker can exceed
 interactive deadlines. Start with synthetic input and expect false positives,
 particularly in code, fixtures and lockfiles.
 
+## Optional persistent model connection
+
+Use the CLI and [local client](docs/worker.md) from the same checkout.
+If you use BB, update the plugin with the CLI so the Projects view accepts
+the new status field. Start the Docker model first. By default, each model
+check opens its own connection.
+
+```sh
+privacy-guard daemon start
+privacy-guard status
+printf 'hello' | privacy-guard scan --detector model
+privacy-guard daemon status
+privacy-guard daemon stop
+```
+
+`daemon start` keeps one connection open for this user. The CLI, agent
+hooks and BB share it when they use the same model client. Starting the
+daemon leaves detector choices unchanged. `daemon kill` is an alias for
+`daemon stop`. Both close the bridge and leave the model container running.
+
+Enable startup on demand from the CLI. This writes `daemon = true` to
+`~/.config/ai-privacy-guard/config.toml`, creating the file if needed.
+
+```sh
+privacy-guard daemon enable
+privacy-guard daemon status
+```
+
+The next matching CLI model request starts it, including after a stop.
+Run `privacy-guard daemon disable` to turn off automatic startup. Use
+`privacy-guard daemon stop` as well to close an existing connection.
+Rules-only checks and status queries never start it. Both status commands
+report `autostart` separately (`null` if configuration cannot be read).
+The `daemon`
+field is `running`, `stopped`, `disconnected` (the next request attempts to
+reconnect) or `unavailable` (the local socket is unsafe or unresponsive).
+See [connection limits and recovery](docs/worker.md#persistent-connection).
+
 ## Build and test
 
 Use current stable Rust, Python 3.11+, Node 24+ and npm. BB is required
@@ -227,7 +265,9 @@ Choose either this installation or the managed Git installation.
 Disable the BB plugin and remove it in BB. Remove only the Privacy Guard
 entries from agent settings and the marked guard lines in Git hooks.
 Remove a generated hook entirely only if it contains no other logic.
-Verify with `privacy-guard status` before removing the CLI. Stop the
+Run `privacy-guard daemon disable`, then `privacy-guard daemon stop`.
+Verify with `privacy-guard status`
+before removing the CLI. Stop the
 optional worker with `docker compose -f engine/compose.yaml down`.
 
 [Architecture](docs/architecture.md) · [Behavior](openspec/specs/privacy-gates/spec.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache 2.0](LICENSE)

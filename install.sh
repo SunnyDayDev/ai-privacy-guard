@@ -3,7 +3,7 @@
 (
 set -eu
 umask 077
-version=v0.2.0
+version=v0.3.0
 base="https://github.com/SunnyDayDev/ai-privacy-guard/releases/download/$version"
 case "$(uname -s)" in
   Darwin) os=apple-darwin ;;

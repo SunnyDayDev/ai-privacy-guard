@@ -107,13 +107,10 @@ fn init_preserves_config_and_checks_index() {
     assert_eq!(handlers.len(), 2);
     assert_eq!(handlers[0]["hooks"][0]["command"], "echo unrelated");
     let status: Value = serde_json::from_slice(&run(d, &["status"], "").stdout).unwrap();
-    assert!(
-        status
-            .as_object()
-            .unwrap()
-            .values()
-            .all(|v| v == "installed")
-    );
+    assert_eq!(status["daemon"], "stopped");
+    for key in ["codex", "claude", "pre-commit", "pre-push"] {
+        assert_eq!(status[key], "installed");
+    }
     let file = d.join("my file.txt");
     fs::write(
         &file,

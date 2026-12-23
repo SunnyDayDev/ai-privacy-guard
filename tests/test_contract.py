@@ -46,7 +46,8 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError):
             render("🧑01234567", hits)
 
-    def test_faults(self):
+    @patch("persistent.shared_request", return_value=None)
+    def test_faults(self, _shared_request):
         req = request("never-echo")
         with patch("client.subprocess.run", side_effect=OSError("never-echo")):
             self.assertEqual(safe_request(req)["reason"], "unavailable")

@@ -11,16 +11,12 @@ from protocol import failure, validate, verify
 CONTAINER = os.environ.get("AI_PRIVACY_CONTAINER", "ai-privacy-guard-filter")
 
 
-def request(req):
-    validate(req)
-    payload = json.dumps(req, ensure_ascii=False).encode()
-    if len(payload) > WIRE_LIMIT:
-        raise OverflowError()
+def isolated_target():
     env = {k: v for k, v in os.environ.items() if not k.startswith("DOCKER_")}
 
-    def docker(*args, data=b"", timeout=8):
-        result = subprocess.run(["docker", *args], input=data, capture_output=True,
-                                env=env, timeout=timeout, check=True)
+    def docker(*args):
+        result = subprocess.run(["docker", *args], input=b"", capture_output=True,
+                                env=env, timeout=8, check=True)
         return result.stdout
 
     endpoint = docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").decode().strip()
@@ -32,8 +28,20 @@ def request(req):
                    CONTAINER).decode().split()
     if state[1:] != ["none", "none"]:
         raise OSError()
-    response = docker(*target, "exec", "-i", state[0], "python", "bridge.py",
-                      data=payload, timeout=155)
+    return ["docker", *target, "exec", "-i", state[0]], env
+
+
+def request(req):
+    validate(req)
+    payload = json.dumps(req, ensure_ascii=False).encode()
+    if len(payload) > WIRE_LIMIT:
+        raise OverflowError()
+    from persistent import shared_request
+    response = shared_request(payload, CONTAINER)
+    if response is None:
+        command, env = isolated_target()
+        response = subprocess.run([*command, "python", "bridge.py"], input=payload, env=env,
+                                  capture_output=True, timeout=155, check=True).stdout
     answer = json.loads(response)
     if answer.get("status") == "error" and answer.get("reason") == "limit":
         raise OverflowError()
@@ -55,6 +63,9 @@ def safe_request(req):
 
 
 def main():
+    if worker := os.environ.pop("AI_PRIVACY_SERVE_WORKER", None):
+        from persistent import serve
+        return serve(worker, CONTAINER, isolated_target)
     try:
         data = sys.stdin.buffer.read(WIRE_LIMIT + 1)
         result = safe_request(json.loads(data)) if len(data) <= WIRE_LIMIT else failure("limit")
