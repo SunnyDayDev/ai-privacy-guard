@@ -36,6 +36,90 @@ test("side panel links directly to the flagged message", async (t) => {
     composer: { submit: async (options) => (submission = options) },
   });
   assert.deepEqual(submission, { experimental_data: "not-secret-once" });
+  const groupChanges = [];
+  const grouped = renderSlot(
+    app.tabs[0],
+    { threadId: "grouped", environment: null },
+    {
+      rpc: {
+        report: () => ({
+          issues: [
+            { seq: 1, kind: "token", group: 0 },
+            { seq: 2, kind: "token", group: 1 },
+            { seq: 3, kind: "credential", group: 0 },
+            { seq: 4, kind: "token", group: 0, suppressed: true },
+            { seq: 5, kind: "token", group: 0, suppressed: true },
+          ],
+          cursor: 5,
+          incomplete: false,
+        }),
+        suppress: (args) => {
+          groupChanges.push([
+            args.hidden,
+            args.keys.map((key) => JSON.parse(key)[0]),
+          ]);
+          return true;
+        },
+      },
+    },
+  );
+  try {
+    (await grouped.findByText("Mark all as not secret (2)")).click();
+    grouped.getByText("Not a secret").click();
+    grouped.getByText("Suppressed (2)").click();
+    (await grouped.findByText("Restore all (2)")).click();
+    grouped.getByText("×2").click();
+    (await grouped.findAllByText("Restore"))[1].click();
+    assert.deepEqual(groupChanges, [
+      [true, [3, 1]],
+      [true, [2]],
+      [false, [5, 4]],
+      [false, [4]],
+    ]);
+  } finally {
+    grouped.unmount();
+  }
+  const liveIssues = [
+    { seq: 1, kind: "token", group: 0 },
+    { seq: 2, kind: "token", group: 1 },
+    { seq: 3, kind: "token", group: 0 },
+    { seq: 4, kind: "token", group: 1 },
+  ];
+  const live = renderSlot(
+    app.tabs[0],
+    { threadId: "live", environment: null },
+    {
+      rpc: {
+        report: () => ({
+          issues: liveIssues,
+          cursor: liveIssues.at(-1).seq,
+          incomplete: false,
+        }),
+      },
+    },
+  );
+  try {
+    (await live.findAllByText("×2"))[1].click();
+    await live.findByText("#1 ↗");
+    liveIssues.push({ seq: 5, kind: "token", group: 0 });
+    await live.emitRealtime("reports", { id: "live" });
+    assert.equal(
+      (await live.findByText("×3")).getAttribute("aria-expanded"),
+      "true",
+    );
+    assert.equal(live.getAllByText("Not a secret").length, 3);
+    // The rolling report drops the oldest match and renumbers both groups.
+    liveIssues.shift();
+    for (const issue of liveIssues) issue.group = 1 - issue.group;
+    liveIssues.push({ seq: 6, kind: "token", group: 1 });
+    await live.emitRealtime("reports", { id: "live" });
+    await live.findByText("#6 ↗");
+    assert.equal(live.getByText("×3").getAttribute("aria-expanded"), "true");
+    assert.equal(live.getByText("×2").getAttribute("aria-expanded"), "false");
+    assert.equal(live.getAllByText("Not a secret").length, 3);
+  } finally {
+    live.unmount();
+  }
   const changes = [];
   const decisions = [];
   const request = {
@@ -53,7 +137,16 @@ test("side panel links directly to the flagged message", async (t) => {
     { threadId: "t", projectId: "demo", environment: { id: "current" } },
     {
       rpc: {
-        report: () => ({ issues: [], incomplete: false, cursor: 0 }),
+        report: () => ({
+          issues: [
+            { seq: 1, kind: "token", group: 0 },
+            { seq: 2, kind: "credential", group: 0 },
+            { seq: 3, kind: "credential", group: 0, suppressed: true },
+            { seq: 4, kind: "incomplete" },
+          ],
+          incomplete: true,
+          cursor: 4,
+        }),
         gitInbox: () => ({
           path: "/active/demo",
           reviews: [request],
@@ -63,6 +156,7 @@ test("side panel links directly to the flagged message", async (t) => {
     },
   );
   try {
+    await header.findByText(/1 unique · 1 repeat · 1 failed · scan incomplete/);
     (await header.findByText(/Git · Review commit/)).click();
   } finally {
     header.unmount();
@@ -138,7 +232,13 @@ test("side panel links directly to the flagged message", async (t) => {
         },
         report: () => ({
           issues: [
-            { seq: 21, kind: "credential", location },
+            {
+              seq: 20,
+              kind: "token",
+              group: 0,
+              location: { ...location, eventId: "event20" },
+            },
+            { seq: 21, kind: "credential", group: 0, location },
             { seq: 17, kind: "password", suppressed: true },
           ],
           cursor: 21,
@@ -176,7 +276,16 @@ test("side panel links directly to the flagged message", async (t) => {
   await slot.findByText("Reveal for 10s");
   assert.equal(slot.queryByText(sample), null);
   assert.equal(slot.queryByText("password"), null);
-  (await slot.findByText("Not a secret")).click();
+  assert.equal(slot.queryByText("token"), null);
+  (await slot.findByText("×2")).click();
+  (await slot.findByText("token")).click();
+  assert.match(
+    JSON.stringify(slot.inspection.navigateCalls),
+    /"messageSeq":20/,
+  );
+  slot.getAllByText("Not a secret")[1].click();
+  assert.equal(changes[0].keys.length, 1);
+  assert.match(changes[0].keys[0], /event20/);
   (await slot.findByText("Suppressed (1)")).click();
   (await slot.findByText("Restore")).click();
   assert.deepEqual(

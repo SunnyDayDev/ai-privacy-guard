@@ -50,6 +50,28 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** no match text is stored in the report, notification, log or plugin RPC
 - **AND** an unavailable or mismatched event cannot reveal a value
 
+#### Scenario: Review repeated exposures in one thread
+
+- **WHEN** the same matched value appears three times and another value appears once
+- **THEN** the header reports two unique values and two repeats
+- **AND** the panel groups the three occurrences with a count and keeps each event link, detail and dismissal available
+- **AND** multiple detectors flagging the same value at the same position count as one occurrence
+- **AND** suppressed occurrences are grouped separately and excluded from alerts
+- **AND** inspection failures remain separate alerts and never count as secrets
+- **AND** grouping discloses neither values nor reusable value fingerprints through plugin RPC
+
+#### Scenario: An expanded group receives another occurrence
+
+- **WHEN** a live report adds a match to an expanded group
+- **THEN** the panel keeps the group expanded and updates its count and individual actions
+- **AND** other groups keep their expansion state even when groups move or the oldest match expires
+
+#### Scenario: Compare matches from separate inspection sessions
+
+- **WHEN** a report contains older matches without comparison tags or matches from different plugin runs
+- **THEN** the panel offers a history scan and avoids claiming an exact unique count
+- **AND** the scan preserves dismissals for matching finding locations
+
 ### Requirement: Review staged content
 
 Git MUST inspect only added and replaced lines from the index or outgoing
@@ -216,6 +238,13 @@ The user MUST be able to override a single inspected submission and suppress or 
 - **WHEN** the user marks a finding as not secret
 - **THEN** it remains in Suppressed across scans and contributes no badge or header alert
 - **AND** restoring it returns it to the active list
+
+#### Scenario: Dismiss or restore a group of repeated findings
+
+- **WHEN** a reviewer acts on a collapsed group of repeated findings
+- **THEN** the button shows the number of occurrences and changes only those in that group in the selected tab
+- **AND** expanding the group allows each occurrence to be dismissed or restored individually
+- **AND** later occurrences of the same value still require review
 
 ### Requirement: Optional persistent model connection
 

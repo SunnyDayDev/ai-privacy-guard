@@ -116,3 +116,25 @@
 .apg .outdated {
   color: #d68a27;
 }
+.apg .occurrence {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.apg .occurrence .issue {
+  flex: 1;
+  gap: 6px;
+}
+.apg .occurrence span {
+  white-space: nowrap;
+}
+.apg .multiplicity {
+  font-variant-numeric: tabular-nums;
+  border-color: #d68a2770;
+}
+.apg .multiplicity::after {
+  content: " ▾";
+}
+.apg .multiplicity[aria-expanded="true"]::after {
+  content: " ▴";
+}

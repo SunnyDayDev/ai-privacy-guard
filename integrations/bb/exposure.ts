@@ -1,4 +1,5 @@
 // Shared by the server and the review panel. Keep raw text out of reports.
+import type { Counts, Issue, Report } from "./contract.ts";
 import { z } from "zod";
 
 export const locationSchema = z
@@ -141,4 +142,58 @@ export function issueKey(issue: {
 }) {
   const l = issue.location;
   return JSON.stringify([issue.seq, issue.kind, l?.eventId, l?.start, l?.end]);
+}
+
+// Filter suppressed issues before grouping. A missing group (older reports
+// and private key markers) must never merge unrelated occurrences.
+export function groupIssues(issues: Issue[], incomplete = false) {
+  const groups = new Map<number | Issue, Issue[]>();
+  const generations = new Set<number>();
+  const counts: Counts = { unique: 0, repeats: 0, failures: 0, incomplete };
+  for (const issue of issues.slice().reverse()) {
+    const failed = issue.kind === "incomplete";
+    if (!failed && issue.kind !== "private_key") {
+      if (issue.generation !== undefined) generations.add(issue.generation);
+      if (issue.group === undefined || generations.size > 1)
+        counts.needsRescan = true;
+    }
+    const key = failed ? issue : (issue.group ?? issue);
+    const group = groups.get(key);
+    if (group) {
+      group.push(issue);
+      counts.repeats++;
+    } else {
+      groups.set(key, [issue]);
+      if (failed) counts.failures++;
+      else counts.unique++;
+    }
+  }
+  return { groups: [...groups.values()], counts };
+}
+
+export function activeCounts(report: Report) {
+  const active = report.issues.filter((i) => !i.suppressed);
+  if (!active.length && !report.incomplete) return;
+  return groupIssues(active, report.incomplete).counts;
+}
+
+export function describeCounts({
+  needsRescan,
+  unique,
+  repeats,
+  failures,
+  incomplete,
+}: Counts) {
+  return [
+    unique &&
+      (needsRescan
+        ? `${unique} group${unique === 1 ? "" : "s"}`
+        : `${unique} unique`),
+    unique && `${repeats} repeat${repeats === 1 ? "" : "s"}`,
+    failures && `${failures} failed`,
+    incomplete && "scan incomplete",
+    needsRescan && "rescan to group",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }

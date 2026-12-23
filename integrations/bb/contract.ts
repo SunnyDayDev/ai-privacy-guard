@@ -59,6 +59,8 @@ export const hostContract = defineRpcContract({
 const issue = z.object({
   seq: z.number(),
   suppressed: z.boolean().optional(),
+  generation: z.number().int().nonnegative().optional(),
+  group: z.number().int().nonnegative().optional(),
   location: locationSchema.optional(),
   kind: z.union([kinds, z.literal("incomplete")]),
 });
@@ -71,6 +73,14 @@ const report = z.object({
   incomplete: z.boolean(),
 });
 export type Report = z.infer<typeof report>;
+const counts = z.object({
+  needsRescan: z.literal(true).optional(),
+  unique: z.number().int().nonnegative(),
+  repeats: z.number().int().nonnegative(),
+  failures: z.number().int().nonnegative(),
+  incomplete: z.boolean(),
+});
+export type Counts = z.infer<typeof counts>;
 const thread = z.object({ id: z.string().min(1).max(128) });
 const inbox = z.object({
   path: z.string(),
@@ -97,7 +107,7 @@ export const rpc = defineRpcContract({
   rescan: { input: thread, output: z.boolean() },
   counts: {
     input: z.object({ ids: z.array(z.string()) }),
-    output: z.record(z.string(), z.number()),
+    output: z.record(z.string(), counts),
   },
   projects: {
     input: z.null(),
