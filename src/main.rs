@@ -1,3 +1,4 @@
+mod bb;
 mod daemon;
 mod domain;
 mod git;
@@ -27,6 +28,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Check a synthetic BB exception example from JSON on stdin without inference.
+    BbPreview,
     /// Check UTF-8 text from stdin. Exit codes 0 clear, 1 findings, 2 incomplete.
     Scan {
         /// Select an isolated detector instead of the configured context scan.
@@ -125,6 +128,13 @@ fn input() -> Result<String, ()> {
 }
 fn run() -> Result<u8, ()> {
     match Cli::parse().command {
+        Action::BbPreview => {
+            println!(
+                "{}",
+                serde_json::to_string(&bb::preview(&input()?)?).map_err(|_| ())?
+            );
+            Ok(0)
+        }
         Action::Scan { detector } => {
             let text = input()?;
             let scanner = Scanner::context()?;
@@ -147,10 +157,12 @@ fn run() -> Result<u8, ()> {
                     ScanFinding { finding, presets }
                 })
                 .collect();
-            println!(
-                "{}",
-                json!({"status":"complete","decision":decide(&hits),"findings":findings})
-            );
+            let mut response =
+                json!({"status":"complete","decision":decide(&hits),"findings":findings});
+            if let Ok(context) = std::env::var("APG_BB_CONTEXT") {
+                response["bb"] = json!(bb::check(&context, &scanner, &text, &hits)?);
+            }
+            println!("{response}");
             Ok(u8::from(!hits.is_empty()))
         }
         Action::Hook { host, event } => {

@@ -589,3 +589,53 @@ test("a compact finding pill highlights its suppressed group without expanding i
   await expired.findByText(/Finding unavailable/);
   expired.unmount();
 });
+
+test("project submissions separate inspection failures from rejected messages", async (t) => {
+  const { app, renderSlot, fireEvent } = await setup(t);
+  const panel = renderSlot(
+    app.tabs[0],
+    { threadId: "source", environment: null },
+    {
+      sdk: {
+        projects: { list: async () => [{ id: "proj_test", name: "Example" }] },
+        plugins: {
+          list: async () => ({ plugins: [{ id: "example-jobs", name: null }] }),
+        },
+      },
+      rpc: {
+        report: () => ({ issues: [], cursor: 0, incomplete: false }),
+        submissions: () => ({
+          project: "proj_test",
+          entries: [
+            {
+              at: Date.now(),
+              plugin: "example-jobs",
+              operation: "startup",
+              outcome: "blocked",
+              line: 1,
+              kind: "model_secret",
+              presets: ["uuid"],
+            },
+            { at: Date.now(), plugin: "example-jobs", outcome: "incomplete" },
+          ],
+        }),
+      },
+    },
+  );
+  try {
+    panel.getByText("Submissions").click();
+    await panel.findByText(/proj_test/);
+    await panel.findByText(/Model secret/i);
+    await panel.findByText(/Inspection incomplete/);
+    assert.equal(panel.queryByText("Possible exposures"), null);
+    fireEvent.click(panel.getByText("Choose project and plugin IDs"));
+    const option = await panel.findByText("example-jobs", {
+      selector: "option",
+    });
+    option.selected = true;
+    fireEvent.change(option.parentNode);
+    await panel.findByText(/plugins = /);
+  } finally {
+    panel.unmount();
+  }
+});

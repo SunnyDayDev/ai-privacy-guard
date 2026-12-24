@@ -70,6 +70,7 @@ const report = z.object({
   issues: z.array(issue),
   fallbacks: z.number().optional(),
   dispatchFallback: z.boolean().optional(),
+  invalidExceptions: z.literal(true).optional(),
   cursor: z.number(),
   incomplete: z.boolean(),
 });
@@ -89,7 +90,26 @@ const inbox = z.object({
   hooks: states.nullable(),
 });
 export type Inbox = z.infer<typeof inbox>;
+const submission = z
+  .object({
+    at: z.number().int().nonnegative(),
+    plugin: z.string().max(128),
+    operation: z.enum(["startup", "followup", "steer"]).optional(),
+    outcome: z.enum(["blocked", "incomplete", "excepted", "invalid"]),
+    kind: kinds.optional(),
+    presets: presetLabels.optional(),
+    line: z.number().int().positive().optional(),
+  })
+  .strict();
+export type Submission = z.infer<typeof submission>;
 export const rpc = defineRpcContract({
+  submissions: {
+    input: thread,
+    output: z.object({
+      project: z.string(),
+      entries: z.array(submission).max(64),
+    }),
+  },
   gitInbox: { input: thread.extend({ details: z.boolean() }), output: inbox },
   gitReview: {
     input: reviewInput.extend({ id: z.string() }),

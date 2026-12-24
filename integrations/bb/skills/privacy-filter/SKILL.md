@@ -24,3 +24,13 @@ in `~/.config/ai-privacy-guard/config.toml`. Shared `[ignore]` and `[profiles]`
 sections in `.ai-privacy-guard.toml` require exact local trust by default.
 BB uses the current ready primary-host worktree, otherwise server defaults.
 Use Scan session history after policy changes. Keep approval with the user.
+
+Use Privacy → Submissions for recent plugin dispatch blocks and exceptions
+in the current project. Entries expire after 15 minutes. A blocked request
+may have no thread event. Choose project and plugin IDs to build scope
+lists. The BB server reads personal rules from
+`~/.config/ai-privacy-guard/bb.toml`. Preview synthetic JSON on stdin with
+`privacy-guard bb-preview`. Keep rules disabled until the user approves.
+Each rule requires matching project, plugin, boundary, operation, optional
+delivery, category, prefix and suffix. Presets and value regexes are
+alternatives. A rule for dispatch never implies an audit exception.

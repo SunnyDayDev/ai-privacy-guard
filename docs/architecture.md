@@ -108,3 +108,20 @@ These controls do not establish human identity. See the [security backlog](backl
 
 Use short decision records here for irreversible design choices. Use OpenSpec
 for externally observable changes and exercise failure cases in tests.
+
+### BB plugin exceptions
+
+BB derives attribution for each plain message from dispatch metadata or the
+recorded request itself. It sends a versioned scope containing IDs and enum
+values in `APG_BB_CONTEXT`. Text stays on stdin. The optional CLI response
+annotates the existing scan with eligible Finding indexes. Only Rust sees
+worker provenance, the effective model profile and unfiltered built-ins.
+The scan Decision and exit code remain unchanged. BB checks indexes and
+applies exceptions to surviving Finding objects after detector combination.
+This preserves evidence used in confirmation modes. A different rule on the
+same bytes cannot inherit a model prediction's eligibility.
+
+Plugin attribution is a scope filter within the local account trust boundary.
+A plugin update can reuse the same ID. The server reads personal exceptions
+on each scoped check. Diagnostics are bounded, transient and independent
+of recorded exposure reports.

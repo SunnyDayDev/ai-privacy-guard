@@ -568,6 +568,95 @@ selected workspace. An agent with thread access could still read the event
 if asked. Discussing a finding does not remove existing exposures.
 Normal dispatch settings apply to both drafts, including any edits you make.
 
+#### Plugin submissions and personal exceptions
+
+When a plugin cannot start a conversation, open **Privacy → Submissions**
+from any thread in the same project. Guard shows recent blocks, inspection
+failures, invalid rule sets and applied exceptions. A rejection can precede
+the first recorded turn. It does not count as an exposure. The server keeps
+up to 64 decisions in memory across projects, shows the last 15 minutes
+and clears them on unload. Diagnostics contain IDs, time and classification
+metadata only. A plugin's own network calls are outside BB dispatch.
+
+Use **Choose project and plugin IDs** to select one or more of each. Copy
+the resulting lines into a personal rule in
+`~/.config/ai-privacy-guard/bb.toml` on the BB server. Keep this file
+separate from `config.toml` and from project policies. Install matching CLI
+and plugin builds. Missing files and older CLIs grant no exceptions.
+
+```toml
+version = 1
+
+[[bb.exceptions]]
+name = "Job reference"
+enabled = false
+projects = ["proj_example"]
+plugins = ["example-jobs"]
+boundaries = ["dispatch", "audit"]
+operations = ["startup"]
+categories = ["model_secret"]
+prefix = '(?:Job|Run) \[v[0-9]+\] · '
+presets = ["uuid", "ulid"]
+regex = ['REF-[0-9]{6}']
+suffix = ''
+```
+
+All fields in a rule must match. Within each list any entry can match.
+Presets and value regexes form a single set of alternatives. Each Finding
+needs one complete matching rule. Use separate rules to pair specific
+plugins with specific project IDs or formats. Omit `name` for an unnamed
+rule. Omitting `enabled` enables the rule.
+
+- Choose `dispatch`, `audit` or both. Audit checks text on plugin-attributed
+  `client/turn/requested` events. Other events, including copies in tool
+  output, remain independent. Rescan to update older reports.
+- Operations are `startup` (pending thread), `followup` and `steer`. An
+  optional `delivery = ["direct", "queued", "retry"]` restricts delivery.
+  Unknown metadata never satisfies a restriction. For example, recorded
+  requests usually lack direct versus queued delivery information. Omit
+  `delivery` to allow those requests. Core retries and follow-ups often
+  lack plugin attribution and receive ordinary inspection.
+- Both context fields are required Rust regexes. Each must match its
+  entire side of the original Finding. An empty suffix requires the value
+  to end the message. Use single-quoted TOML strings for backslashes. At
+  least one [preset or value regex](#ignore-rules-and-detector-profiles)
+  is required. Value regexes must match the entire Finding and cannot
+  match empty input.
+- Rules apply only to a single plain text block with an attributed plugin
+  origin. Attachments, mentions, agent-only context, grouped queue rows
+  and conflicting metadata prevent a grant. Only reviewable model
+  predictions in the `model_secret` category qualify. A built-in Finding,
+  strict model profile, more than 32 Findings or degraded inspection
+  prevents exceptions. Normal detector settings and required failures
+  still apply. The rule cannot modify Git, agent hooks or standalone scan
+  decisions.
+- Keep the regular file under 16 KiB, with up to 32 rules, 32 value
+  alternatives per rule and 256 UTF-8 bytes per expression. Invalid rules
+  disable the entire set. Review changes to installed plugins. Even an
+  exact format can match a genuine secret supplied by the named plugin.
+
+Preview a synthetic Finding locally before enabling the example. This
+reads the personal file and effective model profile without calling a
+model, saving the sample or sending a message.
+
+```sh
+privacy-guard bb-preview <<'JSON'
+{
+  "context": {
+    "version": 1, "project": "proj_example", "plugin": "example-jobs",
+    "boundary": "dispatch", "operation": "startup", "delivery": "direct"
+  },
+  "include_disabled": true,
+  "prefix": "Job [v2] · ", "value": "REF-123456", "suffix": ""
+}
+JSON
+```
+
+`matched: [0]` means the synthetic Finding matched a rule. An empty list
+means no match. Check `invalid` for a rule file error. Omit
+`include_disabled` to test only active rules. Set `enabled = true` only
+after review. Disable or remove a rule to revoke it on the next inspection.
+
 #### Detector settings
 
 Open AI Privacy Guard settings in BB. **Before sending** and **Recorded

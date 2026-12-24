@@ -197,7 +197,27 @@ export function eventView(event: Event) {
       }
     }
   }
-  visit(event.data, sourceFor(event.type, "Event"));
+  if (event.type === "client/turn/requested") {
+    // Inspect only the attributed input, never a duplicate request envelope.
+    const d = event.data;
+    if (
+      d &&
+      typeof d === "object" &&
+      "originPluginId" in d &&
+      typeof d.originPluginId === "string" &&
+      d.originPluginId &&
+      "input" in d &&
+      Array.isArray(d.input)
+    ) {
+      for (const block of d.input) {
+        if (block?.type === "text" && typeof block.text === "string") {
+          for (const mention of block.mentions ?? [])
+            collectReference(references, mention.resource);
+          add(block.text, "Message");
+        }
+      }
+    }
+  } else visit(event.data, sourceFor(event.type, "Event"));
   return {
     eventId: event.id,
     text: fields.join("\n"),

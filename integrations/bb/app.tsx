@@ -18,6 +18,7 @@ import {
   sideChat,
 } from "./chat.tsx";
 import {
+  categoryLabel,
   activeCounts,
   groupIssues,
   describeCounts,
@@ -30,6 +31,7 @@ import {
 import type {
   rpc,
   Report,
+  Submission,
   Counts,
   Issue,
   Inbox,
@@ -694,6 +696,156 @@ function useGroupKeys(groups: Issue[][]) {
   return keys;
 }
 
+const outcomes = {
+  blocked: "Blocked",
+  incomplete: "Inspection incomplete",
+  excepted: "Exception applied",
+  invalid: "Invalid bb.toml · exceptions disabled",
+};
+
+function Submissions({ id }: { id: string }) {
+  const client = useRpc<typeof rpc>();
+  const [data, set] = useState<{
+    project: string;
+    entries: Submission[];
+  } | null>();
+  const [picker, openPicker] = useState(false);
+  const seq = useRef(0);
+  const refresh = useCallback(() => {
+    const ticket = ++seq.current;
+    void client
+      .call("submissions", { id })
+      .then((result) => {
+        if (ticket === seq.current) set(result);
+      })
+      .catch(() => {
+        if (ticket === seq.current) set(null);
+      });
+  }, [client, id]);
+  useRealtime("submissions", refresh);
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, 30000);
+    return () => {
+      ++seq.current;
+      clearInterval(timer);
+    };
+  }, [refresh]);
+  return (
+    <section>
+      <h3>Plugin submissions</h3>
+      <p>
+        Blocks and exception decisions from this project in the last 15 minutes.
+        A blocked request may have no chat event.
+      </p>
+      {!data ? (
+        <p>{data === null ? "History unavailable" : "Loading…"}</p>
+      ) : (
+        <>
+          <code>{data.project}</code>
+          {data.entries.length === 0 && <p>No recent decisions.</p>}
+          {data.entries.map((entry, i) => (
+            <div className="submission" key={i}>
+              <div className="line">
+                <strong>{outcomes[entry.outcome]}</strong>
+                <time>{new Date(entry.at).toLocaleTimeString()}</time>
+              </div>
+              <div>
+                {entry.plugin}
+                {entry.operation && " · " + entry.operation}
+              </div>
+              {entry.kind && (
+                <p>
+                  {categoryLabel(entry.kind)} · line {entry.line}
+                  {entry.presets && " · " + entry.presets.join(", ")}
+                </p>
+              )}
+            </div>
+          ))}
+          <p>
+            Manage personal exceptions on the BB server in{" "}
+            <code>~/.config/ai-privacy-guard/bb.toml</code>
+          </p>
+          <details onToggle={(e) => openPicker(e.currentTarget.open)}>
+            <summary>Choose project and plugin IDs</summary>
+            {picker && <ScopePicker project={data.project} />}
+          </details>
+        </>
+      )}
+    </section>
+  );
+}
+
+function ScopePicker({ project }: { project: string }) {
+  const sdk = useSdk();
+  const [choices, set] = useState<{
+    projects: { name: string; id: string }[];
+    plugins: { name: string | null; id: string }[];
+  } | null>();
+  const [ids, select] = useState({
+    projects: [project],
+    plugins: [] as string[],
+  });
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      sdk.projects.list({ includePersonal: true }),
+      sdk.plugins.list(),
+    ])
+      .then(([projects, result]) => {
+        if (active) set({ projects, plugins: result.plugins });
+      })
+      .catch(() => {
+        if (active) set(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sdk]);
+  if (!choices)
+    return <p>{choices === null ? "IDs unavailable" : "Loading…"}</p>;
+  return (
+    <>
+      {(["projects", "plugins"] as const).map((key) => (
+        <label key={key}>
+          {key}
+          <select
+            multiple
+            value={ids[key]}
+            onChange={(event) =>
+              select({
+                ...ids,
+                [key]: Array.from(
+                  event.currentTarget.selectedOptions,
+                  (o) => o.value,
+                ),
+              })
+            }
+          >
+            {choices[key].map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name && item.name + " · "}
+                {item.id}
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+      {ids.plugins.length > 0 && ids.projects.length > 0 && (
+        <>
+          <p>
+            Copy these two lines into a rule. All selected combinations apply.
+          </p>
+          <pre>
+            projects = {JSON.stringify(ids.projects)}
+            {"\n"}plugins = {JSON.stringify(ids.plugins)}
+          </pre>
+        </>
+      )}
+    </>
+  );
+}
+
 function Panel({ threadId, environment }: ThreadProps) {
   const [draft, setDraft] = useState<{
     threadId: string;
@@ -702,7 +854,9 @@ function Panel({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
     { values } = useSettings();
-  const [projects, show] = useState(false),
+  const [page, show] = useState<"review" | "projects" | "submissions">(
+      "review",
+    ),
     [notice, setNotice] = useState("");
   useRealtime("reports", () => setNotice(""));
   const [suppressed, toggle] = useState(false);
@@ -715,7 +869,7 @@ function Panel({ threadId, environment }: ThreadProps) {
   React.useLayoutEffect(() => {
     if (!destination) return;
     setDraft(undefined);
-    show(false);
+    show("review");
     if (!report) return;
     if (target) toggle(!!target.suppressed);
     else {
@@ -748,10 +902,19 @@ function Panel({ threadId, environment }: ThreadProps) {
   return (
     <div className="apg">
       <div className="buttons">
-        <button aria-pressed={!projects} onClick={() => show(false)}>
+        <button aria-pressed={page === "review"} onClick={() => show("review")}>
           Review
         </button>
-        <button aria-pressed={projects} onClick={() => show(true)}>
+        <button
+          aria-pressed={page === "submissions"}
+          onClick={() => show("submissions")}
+        >
+          Submissions
+        </button>
+        <button
+          aria-pressed={page === "projects"}
+          onClick={() => show("projects")}
+        >
           Project hooks
         </button>
       </div>
@@ -759,10 +922,12 @@ function Panel({ threadId, environment }: ThreadProps) {
         <CurrentReviews
           key={environment.id}
           id={environment.id}
-          openProjects={() => show(true)}
+          openProjects={() => show("projects")}
         />
       )}
-      {projects ? (
+      {page === "submissions" ? (
+        <Submissions key={threadId} id={threadId} />
+      ) : page === "projects" ? (
         <Projects currentId={environment?.id} />
       ) : (
         <section>
@@ -786,6 +951,12 @@ function Panel({ threadId, environment }: ThreadProps) {
               "Automatic checks off · enable in plugin settings"
             )}
           </p>
+          {report?.invalidExceptions && (
+            <p role="status">
+              Last plugin audit found invalid bb.toml. Personal exceptions were
+              disabled.
+            </p>
+          )}
           {(report?.dispatchFallback || !!report?.fallbacks) && (
             <p role="status">
               Model unavailable · rules used{" "}

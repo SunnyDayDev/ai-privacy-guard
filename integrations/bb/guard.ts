@@ -1,3 +1,4 @@
+import type { Scope } from "./exceptions.ts";
 import {
   categoryLabel,
   kinds,
@@ -24,6 +25,14 @@ export const hookStatus = z.object({
 const reply = z
   .object({
     status: z.literal("complete"),
+    bb: z
+      .object({
+        version: z.literal(1),
+        invalid: z.boolean(),
+        matched: z.array(z.number().int().nonnegative()).max(32),
+      })
+      .strict()
+      .optional(),
     decision: z.enum(["allow", "review", "block"]),
     findings: z.array(
       z
@@ -45,6 +54,7 @@ export function execute(
   cwd: string,
   timeout: number,
   showPresets = false,
+  scope?: Scope,
 ): Promise<{ code: number; body: unknown }> {
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error("Guard unavailable"));
@@ -53,7 +63,11 @@ export function execute(
       args,
       {
         cwd,
-        ...(showPresets && { env: { ...process.env, APG_SHOW_PRESETS: "1" } }),
+        env: {
+          ...process.env,
+          APG_SHOW_PRESETS: showPresets ? "1" : undefined,
+          APG_BB_CONTEXT: scope ? JSON.stringify(scope) : undefined,
+        },
         timeout,
         killSignal: "SIGKILL",
         maxBuffer: 1024 * 1024,
@@ -80,12 +94,20 @@ async function inspect(
   detector: Detector,
   interactive: boolean,
   cwd: string,
+  scope?: Scope,
 ) {
   const args =
     detector === "configured" ? ["scan"] : ["scan", "--detector", detector];
   const timeout = interactive ? (detector === "model" ? 2000 : 1200) : 8000;
   if (Buffer.byteLength(text) > 524288) throw new Error("Limit");
-  const { code, body } = await execute(args, text, cwd, timeout, !interactive);
+  const { code, body } = await execute(
+    args,
+    text,
+    cwd,
+    timeout,
+    !interactive || !!scope,
+    scope,
+  );
   const r = reply.parse(body);
   const bytes = Buffer.from(text);
   if (
@@ -100,7 +122,20 @@ async function inspect(
     code !== (r.findings.length ? 1 : 0)
   )
     throw new Error("Invalid response");
-  return r.findings;
+  if (
+    r.bb &&
+    (!scope ||
+      (r.bb.invalid && r.bb.matched.length > 0) ||
+      new Set(r.bb.matched).size !== r.bb.matched.length ||
+      r.bb.matched.some(
+        (i) =>
+          detector === "rules" ||
+          r.findings[i]?.category !== "model_secret" ||
+          r.findings[i].decision !== "review",
+      ))
+  )
+    throw new Error("Invalid exception metadata");
+  return r;
 }
 
 // BB retains the rendered mention in message text, including on replay when
@@ -155,7 +190,7 @@ export function inspectionView(
   };
 }
 
-export function inspectText(
+export async function inspectText(
   text: string,
   mode: string,
   fallback: string,
@@ -164,11 +199,40 @@ export function inspectText(
   cwd = "/",
   messages?: Field[],
   references?: Set<string>,
+  scope?: Scope,
 ) {
   const view = inspectionView(text, messages, references);
-  return evaluate(mode, fallback, keepStrong, async (detector) =>
-    (await inspect(view.text, detector, interactive, cwd)).filter(view.keep),
+  // Keep the original objects through detector combination. A confirming
+  // model prediction never grants an exception to the rule it confirms.
+  const allowed = new Set<Finding>();
+  let invalid = false;
+  const result = await evaluate(
+    mode,
+    fallback,
+    keepStrong,
+    async (detector) => {
+      const scan = await inspect(
+        view.text,
+        detector,
+        interactive,
+        cwd,
+        view.text === text ? scope : undefined,
+      );
+      if (scan.bb?.invalid) invalid = true;
+      for (const i of scan.bb?.matched ?? []) allowed.add(scan.findings[i]);
+      return scan.findings.filter(view.keep);
+    },
   );
+  const hits =
+    result.fallback || invalid
+      ? result.hits
+      : result.hits.filter((h) => !allowed.has(h));
+  return {
+    hits,
+    fallback: result.fallback,
+    invalid,
+    excepted: hits.length !== result.hits.length,
+  };
 }
 
 export function rejection(text: string, hit: Finding, degraded: boolean) {
