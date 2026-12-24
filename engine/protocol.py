@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 import re
 
+
 VERSION = "1.0.0"
 MAX_BYTES = 512 * 1024
 MAX_ITEMS = 512
 OPTIONAL = {"PERSON", "EMAIL", "PHONE", "ADDRESS", "PRIVATE_DATE"}
 MANDATORY = {"PASSWORD", "OTP", "LICENSE_KEY", "TOKEN", "SECURE_URL", "ACCOUNT_NUMBER",
              "DOCUMENT_ID", "SECRET"}
+CONTAINER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
 SAFE_ID = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 
 
@@ -24,8 +26,38 @@ def policy():
     return settings, hashlib.sha256(raw).hexdigest()[:16]
 
 
-def validate(req):
-    if (set(req) != {"version", "profile", "mode", "items"} or type(req["version"]) is not int
+def encoded(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                      separators=(",", ":")).encode()
+
+
+def check_options(options):
+    if not isinstance(options, dict) or len(encoded(options)) > 16384:
+        raise ValueError()
+
+
+def target(req):
+    # The routing field is consumed on the host. Only options cross the wire.
+    if "container" not in req:
+        return None
+    name = req["container"]
+    if not isinstance(name, str) or not CONTAINER.fullmatch(name) or "options" not in req:
+        raise ValueError()
+    return name
+
+
+def payload(req):
+    return encoded({k: v for k, v in req.items() if k != "container"})
+
+
+def validate(req, *, host=False):
+    fields = {"version", "profile", "mode", "items"}
+    if host and target(req) is not None:
+        fields.add("container")
+    if "options" in req:
+        fields.add("options")
+        check_options(req["options"])
+    if (set(req) != fields or type(req["version"]) is not int
             or req["version"] != 1 or req["mode"] not in ("scan", "redact")
             or req["profile"] not in ("mail", "git", "context") or not isinstance(req["items"], list)):
         raise ValueError()
@@ -75,7 +107,12 @@ def render(text, findings):
 
 def verify(req, answer):
     _, revision = policy()
-    if (set(answer) != {"status", "version", "engine_version", "policy_version", "items"}
+    expected = {"status", "version", "engine_version", "policy_version", "items"}
+    if "options" in req:
+        expected.add("options")
+        if encoded(answer.get("options")) != encoded(req["options"]):
+            raise ValueError()
+    if (set(answer) != expected
             or answer["status"] != "complete" or type(answer["version"]) is not int or answer["version"] != 1
             or not isinstance(answer["items"], list)
             or answer["engine_version"] != VERSION or answer["policy_version"] != revision

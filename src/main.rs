@@ -188,7 +188,10 @@ fn run() -> Result<u8, ()> {
             match command {
                 DaemonCommand::Enable => setup::set_autostart(true)?,
                 DaemonCommand::Disable => setup::set_autostart(false)?,
-                DaemonCommand::Start => daemon::start(&Scanner::load()?.daemon_path()?)?,
+                DaemonCommand::Start => {
+                    let scanner = Scanner::load()?;
+                    daemon::start(&scanner.daemon_path()?, scanner.daemon_container())?;
+                }
                 DaemonCommand::Status => (),
                 DaemonCommand::Stop => daemon::stop()?,
             }

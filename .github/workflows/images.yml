@@ -1,0 +1,41 @@
+name: Build worker and model images
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish all three images to GHCR with the full commit SHA
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Validate the Compose services
+        run: docker compose -f engine/compose.yaml --profile kordon config --quiet
+      - name: Build all images before publishing
+        working-directory: engine
+        run: |
+          echo "APG_IMAGE_PREFIX=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          docker buildx bake -f compose.yaml --set '*.platform=linux/amd64' --set '*.platform+=linux/arm64' --set '*.output=type=cacheonly' filter openai kordon
+      - name: Publish explicitly requested images
+        if: inputs.publish
+        working-directory: engine
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          APG_IMAGE_TAG: ${{ github.sha }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx bake -f compose.yaml --set '*.platform=linux/amd64' --set '*.platform+=linux/arm64' --push filter openai kordon

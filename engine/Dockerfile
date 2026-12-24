@@ -1,8 +1,8 @@
 FROM python:3.13-slim-bookworm
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
-RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: \
-    onnxruntime==1.24.4 tokenizers==0.22.2 numpy==2.4.6
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY --chmod=444 *.py policy.json ./
+COPY --chmod=444 adapters.py bridge.py detect.py model_api.py policy.json protocol.py server.py worker.py ./
+COPY --chmod=555 bridge.py /usr/local/bin/privacy-worker
+RUN mkdir -p /models/privacy-guard-openai /models/privacy-guard-kordon && chown -R 65534:65534 /models
 USER 65534:65534
 CMD ["python", "worker.py"]

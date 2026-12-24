@@ -1,94 +1,241 @@
-# Local model and v1 protocol
+# Local workers and model adapters
 
-Use the repository checkout for an independent deployment. The model
-is optional for the Rust CLI and required for this JSON interface.
-Install Python 3.11+, curl, shasum and local Docker with Compose v2.
-Use a trusted local Unix socket. Allow 2 GiB for the worker and space
-for the image and about 1.65 GB of model files.
+Privacy Guard can invoke a local executable or a Docker worker. Both
+receive Worker API v1. The reference worker can call an in-process Python
+adapter or a separate model over a private Unix socket. Neither BB nor a
+cloud service is required. Only inspect synthetic input during setup.
 
-Clone the version matching the installed CLI, then start the worker.
+## Select a worker
 
-```sh
-git clone --branch v0.3.0 --depth 1 https://github.com/SunnyDayDev/ai-privacy-guard.git
-cd ai-privacy-guard
-engine/start
-python3 tests/smoke.py
+In `~/.config/ai-privacy-guard/config.toml`, choose one of the following
+tables. Top-level settings such as `daemon` must precede all tables.
+
+```toml
+[worker]
+program = "/absolute/path/to/worker"
+language = "ru"
+threshold = 0.85
 ```
 
-For BB model modes without changing agent hook defaults, put the client
-on the BB server at the path below. Keep this checkout in place. If that path
-already exists, verify the existing client before changing it.
+```toml
+[worker]
+container = "ai-privacy-guard-filter"
+model = "privacy-guard-kordon"
+sensitivity = "balanced"
+```
+
+Use exactly one of `program` or `container`. The CLI forwards every other
+field, including arrays and nested tables, as a JSON `options` object.
+Keep the object within 16 KiB encoded and eight levels deep. Use finite
+numbers and JSON types. Do not put credentials in configuration. Options
+are echoed to confirm the inspection and can be visible in local responses.
+A new target or option invalidates prior Git review identity.
+
+`[worker]` covers context and Git. `[git_worker]` uses the same syntax
+and overrides Git only. Project policy cannot select either. Keep the
+legacy top-level string form for an existing executable expecting v1
+without an options field. A given key cannot be both a string and a table.
+
+A program runs directly with no arguments, working directory `/` and
+the account's privileges. It must read one JSON request from stdin,
+write one JSON response to stdout and exit. It owns its isolation,
+logging and network policy. A CLI that expects a different format needs
+a wrapper. See [the executable example](../examples/local-model/README.md).
+
+## Start the reference containers
+
+Use the CLI and client from the same checkout containing `engine/model_api.py`.
+Stop the existing daemon before upgrading. For the older published worker
+without the table syntax, the matching release checkout is available with
+`git clone --branch v0.3.0 --depth 1 https://github.com/SunnyDayDev/ai-privacy-guard.git`.
+
+Install Python 3.11+, curl, shasum and local Docker with Compose v2.
+Build the CLI from this checkout. Install the host client for the account
+that runs the CLI. Keep the checkout in place and verify any existing link
+or wrapper before replacing it.
 
 ```sh
+cargo build --locked --release
 mkdir -p "$HOME/.local/bin"
 ln -s "$PWD/bin/privacy-filter" "$HOME/.local/bin/privacy-filter"
-printf 'hello' | "$HOME/.local/bin/privacy-guard" scan --detector model
 ```
 
-The start script verifies pinned SHA-256 values for the tokenizer, INT8
-graph and data from [OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter),
-builds the image and mounts weights read-only. The model is licensed
-separately under Apache 2.0. No API key is needed. The running process
-uses ONNX Runtime CPU with no container network or Docker log driver.
-Initial download and build require network access. The model directory
-is ignored by Git and excluded from the Docker build.
-For an offline host, transfer the image and verified model directory,
-then run `docker compose -f engine/compose.yaml up -d --no-build --wait`.
+Start the worker and the desired adapter. Run both pairs of commands if
+you want both models resident. Each adapter has a 2 GiB limit and three
+CPUs. The shared worker has a 256 MiB limit. Leave room for Docker itself.
 
-A compatible running container can be reused by setting
-`AI_PRIVACY_CONTAINER` to its name for `bin/privacy-filter`.
-A compatible external CLI can also be selected by absolute path in the
-Rust configuration. No second inference service is required.
+```sh
+engine/start
+python3 tests/smoke.py --engine openai
+
+engine/start kordon
+python3 tests/smoke.py --engine kordon
+```
+
+The `filter` service is the single worker container `ai-privacy-guard-filter`.
+A model name selects a mounted socket under `/models/<name>/model.sock`.
+The supplied deployment uses the container name as the socket directory
+name. There is no Docker discovery inside the worker. Each adapter writes
+only its own socket volume. The worker mounts both volumes read-only.
+No service needs the Docker daemon socket. The running services have
+networking and Docker logging disabled.
+
+The downloader verifies pinned SHA-256 values before startup. The
+[OpenAI Privacy Filter](https://huggingface.co/openai/privacy-filter/tree/7ffa9a043d54d1be65afb281eddf0ffbe629385b)
+INT8 graph, data and tokenizer need about 1.65 GB. The
+[Kordon probe](https://huggingface.co/wolframko/Kordon-Probe-12M/tree/4a5df94af3119bc3e55c25f60aa2d6433323d9bb)
+and [text encoder](https://huggingface.co/perplexity-ai/pplx-embed-v2-late-0.6b/tree/7bba8e7cf2075dec747fa8557f41eb90e70361ed)
+need about 2.41 GB. Weights are mounted read-only and excluded from Git
+and the image build context. Review each model's license before use.
+The Kordon runtime loads safetensors and a weights-only checkpoint.
+No model repository code runs.
+
+After configuring the CLI, try a synthetic inspection.
+
+```sh
+printf 'hello' | target/release/privacy-guard scan --detector model
+```
+
+Exit 0 means no findings, 1 means findings and 2 means inspection failed.
+Stop an unused adapter with `docker compose -f engine/compose.yaml stop openai`
+or substitute `kordon`. A missing adapter produces an inspection failure.
+Worker health alone does not establish that any particular model is ready.
+
+## Worker API v1
+
+The following request is for the host client. It consumes `container`
+before forwarding the rest to the worker. Programs receive the same JSON
+without `container`. The executable path never appears in the payload.
+
+```sh
+printf '%s' '{"container":"ai-privacy-guard-filter","version":1,"profile":"context","mode":"scan","items":[{"id":"1","text":"hello"}],"options":{"model":"privacy-guard-openai","decoder":"viterbi"}}' | bin/privacy-filter
+```
+
+Each request contains a version, profile (`context`, `git` or `mail`),
+mode (`scan` or `redact`) and items. Use unique opaque IDs of 1–64 ASCII
+letters, digits, dots, underscores or hyphens. Limits are 512 items,
+512 KiB of original UTF-8 in total and 4 MiB of request JSON. CLI scans
+send one item with ID `1`. The typed table format always sends `options`,
+including an empty object. Only legacy calls omit it.
+
+- Require exit code 0, version 1, `engine_version` equal to `1.0.0`,
+  `policy_version` of 16 hex digits and `status` equal to `complete`
+  for the batch and every item in order. Echo exactly the supplied
+  `options` object when present. The Docker client checks the policy
+  revision against the first 16 hex digits of SHA-256 over
+  [policy.json](../engine/policy.json). Keep the client and worker aligned.
+- Each result item contains `id`, `status` and `findings`. Each finding
+  contains `category`, `rule_id`, `source` (`rule` or `model`), `start`
+  and `end`. Use half-open UTF-8 byte positions in the original text
+  including CRLF. See [the protocol](../engine/protocol.py) for categories.
+  The CLI accepts at most 16,000 findings and 4 MiB of response data.
+- Scan mode returns no text. Redact mode adds `redacted_text` to each
+  item. The client recomputes masking and rejects mismatches. Do not log
+  either text. Never forward the original when filtering fails.
+- A failure must be distinguishable from a complete empty result.
+  Return an error or exit nonzero. Reject unexpected fields, incomplete
+  items, invalid offsets or a mismatch in the confirmed options.
+
+An independent container must provide `privacy-worker` on PATH. The host
+client runs `docker exec -i <pinned-id> privacy-worker` for one-shot
+requests. For persistent mode implement `privacy-worker --stream`, emit
+`ready` followed by a newline, then read one JSON line and flush one reply
+line per request. Any language can implement these commands.
+
+Legacy direct calls without a container use `AI_PRIVACY_CONTAINER` or
+`ai-privacy-guard-filter` and the existing Python bridge. Direct clients
+do not read the CLI's TOML. For example, mail defaults to OpenAI and
+keeps the existing broader redaction policy.
+
+```sh
+printf '%s' '{"version":1,"profile":"mail","mode":"redact","items":[{"id":"1","text":"Example <sample@example.org>"}]}' | bin/privacy-filter
+```
+
+## Model API v1
+
+The reference worker consumes `options.model` (default
+`privacy-guard-openai`) and sends one request per item to the selected
+socket. All other options reach the adapter unchanged. The model name
+starts with an ASCII letter or digit and contains up to 40 ASCII letters,
+digits, dots, underscores or hyphens. No configuration string is imported
+as code. Both ends send one UTF-8 JSON object and signal EOF by closing
+the write half of the connection.
+
+```json
+{"version":1,"model":"local-demo","profile":"context","options":{"case_sensitive":false},"text":"Я demo_value"}
+```
+
+```json
+{"version":1,"model":"local-demo","status":"complete","options":{"case_sensitive":false},"spans":[[3,13,"SECRET"]]}
+```
+
+Each prediction is a half-open **byte** interval and category. Only the
+internal Python adapter uses **character** indices. The reference worker
+validates the name, version, status, options, count and boundaries. It
+then combines predictions with rules, expands secret fragments to
+whitespace boundaries and applies masking. No other adapter receives the
+request on failure. Model names confirm routing and cannot authenticate
+weights. Verify the images and mounted files before use.
+
+## Model decoding
+
+OpenAI uses ONNX Runtime CPU and overlapping 1024-token windows. Default
+argmax groups adjacent predictions by category. With `decoder = "viterbi"`,
+balanced uses [neutral BIOES transitions](https://github.com/openai/privacy-filter/blob/f7f00ca7fb869683eb732c010299d901457f19c3/opf/_core/decoding.py).
+Precise adds 2.5 per background token and subtracts 1 per span start.
+Sensitive adds 1 per span start and subtracts 1 per background token.
+
+Kordon uses 512-token windows. Only its SECRET class is mapped. There is
+no separate signed URL or personal information class in this adapter.
+It accepts context and Git with Viterbi only. Precise uses the checkpoint's
+learned transitions, sensitive uses the published calibration and balanced
+averages all six transition scores. Both models use 128-token overlap.
+A sensitivity selects Viterbi implicitly. Unsupported options fail.
+Long inputs can exceed inspection timeouts. Results are best effort.
 
 ## Persistent connection
 
-Use [the CLI commands](../README.md#optional-persistent-model-connection)
-with the updated host-side `bin/privacy-filter`. A compatible running model
-can stay in place. The v0.2.0 client only supports one-shot checks. Stop the
-daemon before updating the checkout, switching Docker context, changing a
-wrapper or replacing the container. Start it again after the change.
+Use the [CLI commands](../README.md#optional-persistent-model-connection).
+The daemon uses one long-lived connection for the selected worker.
+Changing the model or options reuses the stream. Changing the container
+opens a new connection after checking the local Unix Docker endpoint,
+network mode and log driver. The client pins the inspected ID. Stop the
+daemon before replacing an image under the same name, switching Docker
+context, updating the client or changing a wrapper. An explicit program
+runs once per request and never uses the daemon.
 
-The CLI selects `worker`, then `git_worker` if only Git has a worker, then
-`~/.local/bin/privacy-filter`. The selection controls which worker can
-autostart the daemon. Other worker paths or container overrides use the
-one-shot path. A wrapper must preserve the CLI's environment and execute
-the updated client. Use absolute paths and set any custom container name
-consistently. A third-party v1 executable can continue to run one-shot.
+Legacy clients and matching direct calls can reuse an existing daemon.
+A wrapper must preserve the CLI environment. The queue holds 16 waiting
+requests. Context has priority over mail, then Git. A running request
+finishes first. A timeout, full queue or interrupted transaction produces
+a failure. No caller retries a submitted payload. Status reports the
+bridge connection and does not probe model readiness.
 
-Mail and other direct calls to `bin/privacy-filter` reuse an already
-running connection for the same client and container. They never start a
-daemon on their own. No caller sends input again after a failed transaction.
-An interrupted check, timeout or full queue results in an inspection error.
-The next request can reconnect after verifying isolation again.
+## Images and evaluation
 
-The queue holds up to 16 waiting inspections. Context requests take
-priority over mail, then Git. A running inspection completes first, so
-large batches can still cause interactive timeouts. For a strict deadline,
-start the daemon manually before the first check. Status tracks the local
-bridge process and does not run inference or poll Docker.
+The [manual workflow](../.github/workflows/images.yml) builds three Linux
+images for AMD64 and ARM64 from main. Publishing to GHCR requires the
+explicit `publish` input. Tags are the full Git SHA. Image names use
+`ghcr.io/<owner>/<repository>` with suffixes `-worker`, `-openai` and
+`-kordon`. The workflow never downloads or publishes model weights.
 
-## One JSON request on stdin, one response on stdout
+After an image set is published, set `APG_IMAGE_PREFIX` to the lowercase
+repository prefix above and `APG_IMAGE_TAG` to its full commit SHA. Use
+the matching checkout and fetch the desired weights before starting.
+For example, for Kordon run the following with those variables exported.
 
 ```sh
-echo '{"version":1,"profile":"mail","mode":"redact","items":[{"id":"1","text":"Example <sample@example.org>"}]}' | bin/privacy-filter
+engine/fetch-model kordon
+docker compose -f engine/compose.yaml pull filter kordon
+docker compose -f engine/compose.yaml up -d --no-build --wait filter kordon
 ```
 
-Use opaque unique IDs of 1–64 ASCII letters, digits, dots, underscores or
-hyphens. Up to 512 items, 512 KiB of original UTF-8 in total and 4 MiB of
-request JSON. Supported profiles are mail, context and git.
+The [independent evaluation kit](../tests/evaluation/README.md) accepts
+ordered prediction files or a local scanner on stdin. For example, with
+a configured worker and a release CLI, measure the full model path.
 
-- Require exit code 0, version 1 and complete status for the batch and
-  every item in order. Reject missing IDs, invalid ranges, errors or timeouts.
-- Each finding carries category, rule_id, source, start and end. Offsets
-  are half-open UTF-8 byte positions in the original text, including CRLF.
-  Scan mode returns no text. Redact mode adds redacted_text. Do not log it.
-- The mail profile preserves names and masks common contact information.
-  See [policy.json](../engine/policy.json). Restart after any change.
-  Client and worker verify the policy revision and engine version.
-- Inputs are processed serially with overlapping 1024-token windows.
-  The decoder groups the highest-scoring token labels. It can misclassify
-  spans. The Rust credential policy ignores ordinary URLs and identity fields.
-  Mail redaction has broader coverage and is independent of that policy.
-
-Never forward original content when filtering fails. Treat masked text as
-untrusted input. Keep application-specific restrictions on protected messages.
+```sh
+work=$(mktemp -d)
+python3 tests/evaluation/examples.py > "$work/cases.jsonl"
+python3 tests/evaluation/scan.py "$work/cases.jsonl" -- target/release/privacy-guard scan --detector model
+```

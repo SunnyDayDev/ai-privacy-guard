@@ -12,7 +12,8 @@ from protocol import MAX_BYTES, verify, render
 
 
 class EmptyModel:
-    def spans(self, text):
+    engine = "openai"
+    def spans(self, text, options, *, profile):
         return []
 
 
@@ -62,6 +63,12 @@ class Contract(unittest.TestCase):
         req["items"] *= 2
         self.assertEqual(safe_request(req)["status"], "error")
 
+    def test_wifi_disclosure_covers_value(self):
+        for prefix in ("Пароль от WiFi у нас ", "Пароль от Wi-Fi у меня "):
+            value = "DemoWifi419"
+            item, = self.run_request(prefix + value)
+            self.assertEqual(item["redacted_text"], prefix + "[PASSWORD]")
+
     def test_rules(self):
         pairs = [
             ("Код подтверждения: ", "173 194"), ("Your verification code is ", "312749"),
@@ -79,9 +86,69 @@ class Contract(unittest.TestCase):
         for text in ["Заказ № 123456", "2026-12-23", "Иван Петров", "Order #12345"]:
             self.assertEqual(self.run_request(text)[0]["redacted_text"], text)
 
+    def test_arbitrary_worker_options_do_not_reach_argv(self):
+        req = dict(request("sample", mode="scan", profile="context"),
+                   options={"threshold": 0.85, "filters": {"enabled": True, "languages": ["ru", "en"]}})
+        answer = process(req, EmptyModel())
+        with (patch("persistent.shared_request", return_value=None),
+              patch("client.isolated_target", return_value=(["docker", "exec", "pinned"], {})),
+              patch("client.subprocess.run") as run):
+            run.return_value.stdout = json.dumps(answer).encode()
+            self.assertEqual(safe_request(dict(req, container="vendor")), answer)
+            self.assertEqual(run.call_args.args[0], ["docker", "exec", "pinned", "privacy-worker"])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), req)
+        with self.assertRaises(ValueError):
+            verify(req, dict(answer, options={"threshold": 0.8}))
+
+    def test_custom_model_owns_decoding_and_must_return_valid_spans(self):
+        class Custom:
+            engine = "local-demo"
+            span = (2, 6, "SECRET")
+
+            def spans(self, text, options, *, profile):
+                if options:
+                    raise ValueError()
+                yield self.span
+
+        req = dict(request("Я demo", profile="git"), options={"model":"local-demo"})
+        model = Custom()
+        result = process(req, model)
+        verify(req, result)
+        hit, = result["items"][0]["findings"]
+        self.assertEqual((hit["rule_id"], hit["start"], hit["end"]), ("local-demo.secret", 3, 7))
+        for bad in [dict(req, options={"unsupported": True}), dict(req, options={"model": "other"})]:
+            with self.assertRaises(ValueError):
+                process(bad, model)
+        for span in [(-1, 3, "SECRET"), (2, 2, "SECRET"), (2, 9, "SECRET"),
+                     (True, 4, "SECRET"), (1, 2, "OTHER")]:
+            model.span = span
+            with self.assertRaises(ValueError):
+                process(req, model)
+
+    def test_options_are_scoped_and_confirmed(self):
+        class Model(EmptyModel):
+            def spans(self, text, options, *, profile):
+                if options["sensitivity"] == "sensitive":
+                    yield 2, 4, "SECRET"
+
+        req = request("Я demo", "Password: demo", profile="context")
+        for mode in ("sensitive", "balanced", "precise"):
+            req["options"] = dict(sensitivity=mode)
+            answer = process(req, Model())
+            verify(req, answer)
+            first, second = answer["items"]
+            self.assertEqual(first["redacted_text"], "Я [SECRET]" if mode == "sensitive" else "Я demo")
+            self.assertTrue(any(hit["rule_id"] == "password" for hit in second["findings"]))
+            self.assertEqual(answer.pop("options"), req["options"])
+            with self.assertRaises(ValueError):
+                verify(req, answer)
+        for invalid in ("unknown", None, True, 1, [], {"x":"a"*16384}):
+            with self.assertRaises(ValueError):
+                process(dict(req, options=invalid), Model())
+
     def test_policy(self):
-        class Person:
-            def spans(self, text):
+        class Person(EmptyModel):
+            def spans(self, text, options, *, profile):
                 yield 0, len(text), "PERSON"
         req = request("Иван")
         self.assertEqual(process(req, Person())["items"][0]["redacted_text"], "Иван")

@@ -1,39 +1,13 @@
-"""One resident CPU model. Single request at a time inside a networkless container."""
-import json
-from pathlib import Path
-import socketserver
-
-from bridge import SOCKET, WIRE_LIMIT
+"""The reference worker can use a mounted model socket or an inline adapter."""
+from adapters import ModelAdapter
+from bridge import SOCKET
 from detect import process
-from model import Model
-from protocol import failure
+from server import listen
 
 
-class Handler(socketserver.StreamRequestHandler):
-    def handle(self):
-        self.connection.settimeout(10)
-        data = self.rfile.read(WIRE_LIMIT + 1)
-        if data == b"ping":
-            self.wfile.write(b"ready")
-            return
-        try:
-            if len(data) > WIRE_LIMIT:
-                raise OverflowError()
-            response = process(json.loads(data), self.server.model)
-        except OverflowError:
-            response = failure("limit")
-        except Exception:
-            response = failure("processing")
-        self.wfile.write(json.dumps(response, ensure_ascii=False).encode())
-
-
-class Server(socketserver.UnixStreamServer):
-    def handle_error(self, request, client_address):
-        pass  # never dump exception strings or inputs
+def serve(model: ModelAdapter | None = None):
+    listen(SOCKET, lambda req: process(req, model))
 
 
 if __name__ == "__main__":
-    Path(SOCKET).unlink(missing_ok=True)
-    with Server(SOCKET, Handler) as server:
-        server.model = Model()
-        server.serve_forever()
+    serve()

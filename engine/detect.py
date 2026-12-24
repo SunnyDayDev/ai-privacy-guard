@@ -2,7 +2,9 @@
 import math
 import re
 from collections import Counter
-from protocol import render, validate, policy, VERSION
+from adapters import ModelAdapter
+from model_api import Remote, offsets as byte_offsets
+from protocol import MANDATORY, OPTIONAL, render, validate, policy, VERSION
 
 # Group 1 captures the value when the context should stay visible.
 RULES = {
@@ -15,7 +17,7 @@ RULES = {
     "email": ("EMAIL", r"(?<![\w.+-])[\w.%+'-]+@[\w.-]+\.[\w-]+"),
     "credential": ("TOKEN", r"(?<!\w)(?:sk-[a-z0-9_-]{10,}|gh[pousr]_[a-z0-9_]{12,}|github_pat_\w+|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+|xox[baprs]-[\w-]+)"),
     "auth": ("TOKEN", r"\b(?:bearer|basic)\s+([^\s,;]+)"),
-    "password": ("PASSWORD", r"""(?:парол[ьяю]|password|passphrase|passwd|pwd)\b["']?\s*(?:(?:is|равен)\s+|[:=]\s*|[-–—]\s+)?("[^\r\n"]+"|'[^'\r\n]+'|[^\s,;]+)"""),
+    "password": ("PASSWORD", r"""(?:парол[ьяю]|password|passphrase|passwd|pwd)\b["']?\s*(?:(?:is|равен|от[ \t]+wi-?fi[ \t]+у[ \t]+(?:нас|меня))\s+|[:=]\s*|[-–—]\s+)?("[^\r\n"]+"|'[^'\r\n]+'|[^\s,;]+)"""),
     "token": ("TOKEN", r"""(?:токен|token|secret|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|ключ(?:\s+api)?)\b["']?\s*(?:[:=]\s*|is\s+)([^\s,;]+)"""),
     "license": ("LICENSE_KEY", r"""(?:лицензионный ключ|ключ активации|лицензия|licen[cs]e(?: key)?|activation key|serial number)\s*(?:[:=]|is)?\s*([a-z0-9_+./=-]{4,}(?:[ ]+[a-z0-9]{4,8})*)"""),
     "serial": ("LICENSE_KEY", r"\b[a-z0-9]{4,6}(?:-[a-z0-9]{4,6}){3,8}\b"),
@@ -47,10 +49,8 @@ def rules(text):
             yield *hit.span(), "TOKEN", "entropy"
 
 
-def detect(text, model, options):
-    offsets = [0]
-    for ch in text:
-        offsets.append(offsets[-1] + len(ch.encode()))
+def detect(text, model: ModelAdapter, options, model_options, profile):
+    offsets = byte_offsets(text)
     hits = set()
 
     def add(a, b, label, rule, source):
@@ -65,7 +65,11 @@ def detect(text, model, options):
             add(index[a], index[b-1]+1, label, name, "rule")
     orders = [m.span() for m in ORDER.finditer(text)]
     expanded = None
-    for a, b, label in model.spans(text):
+    prefix = "opf" if model.engine == "privacy-guard-openai" else model.engine
+    for a, b, label in model.spans(text, model_options, profile=profile):
+        if (type(a) is not int or type(b) is not int or not 0 <= a < b <= len(text)
+                or label not in MANDATORY | OPTIONAL):
+            raise ValueError()
         if label == "ACCOUNT_NUMBER" and any(l <= a and b <= r for l, r in orders):
             continue
         # OPF also marks ordinary schedules and amounts as private dates in Russian.
@@ -80,22 +84,31 @@ def detect(text, model, options):
             while b < len(text) and not text[b].isspace():
                 b += 1
             expanded = (a, b)
-        add(a, b, label, "opf." + label.lower(), "model")
+        add(a, b, label, prefix + "." + label.lower(), "model")
     if len(hits) > 16000:
         raise OverflowError()
     return [dict(start=a, end=b, category=cat, rule_id=name, source=source)
             for a, b, cat, name, source in sorted(hits)]
 
 
-def process(req, model):
+def process(req, model: ModelAdapter | None = None):
     validate(req)
+    options = req.get("options", {}).copy()
+    name = options.pop("model", model.engine if model else "privacy-guard-openai")
+    if model is None:
+        model = Remote(name)
+    if name != model.engine:
+        raise ValueError()
     settings, revision = policy()
     output = []
     for item in req["items"]:
         text = item["text"]
-        hits = detect(text, model, settings[req["profile"]])
+        hits = detect(text, model, settings[req["profile"]], options, req["profile"])
         row = dict(id=item["id"], status="complete", findings=hits)
         if req["mode"] == "redact":
             row["redacted_text"] = render(text, hits)
         output.append(row)
-    return dict(version=1, engine_version=VERSION, policy_version=revision, status="complete", items=output)
+    answer = dict(version=1, engine_version=VERSION, policy_version=revision, status="complete", items=output)
+    if "options" in req:
+        answer["options"] = req["options"]
+    return answer

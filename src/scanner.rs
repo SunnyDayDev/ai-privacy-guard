@@ -16,8 +16,8 @@ use wait_timeout::ChildExt;
 #[serde(deny_unknown_fields)]
 pub struct Scanner {
     daemon: Option<toml::Spanned<bool>>,
-    worker: Option<PathBuf>,
-    git_worker: Option<PathBuf>,
+    worker: Option<Worker>,
+    git_worker: Option<Worker>,
     gitleaks: Option<PathBuf>,
     #[serde(default)]
     pub gitleaks_rules: crate::gitleaks::Rules,
@@ -33,6 +33,75 @@ pub struct Scanner {
     effective: Effective,
     #[serde(skip)]
     checked_allowlist_version: bool,
+}
+
+type Options = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(untagged)]
+enum Worker {
+    Executable(PathBuf),
+    Configured(WorkerConfig),
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(try_from = "toml::Table")]
+struct WorkerConfig {
+    target: Target,
+    options: Options,
+}
+
+#[derive(serde::Serialize)]
+enum Target {
+    Container(String),
+    Program(PathBuf),
+}
+
+impl TryFrom<toml::Table> for WorkerConfig {
+    type Error = &'static str;
+
+    fn try_from(mut table: toml::Table) -> Result<Self, Self::Error> {
+        fn valid(value: &toml::Value, depth: usize) -> bool {
+            if depth > 8 {
+                return false;
+            }
+            match value {
+                toml::Value::Datetime(_) => false,
+                toml::Value::Float(f) => f.is_finite(),
+                toml::Value::Array(a) => a.iter().all(|v| valid(v, depth + 1)),
+                toml::Value::Table(t) => t.values().all(|v| valid(v, depth + 1)),
+                _ => true,
+            }
+        }
+        let target = match (table.remove("container"), table.remove("program")) {
+            (Some(toml::Value::String(name)), None)
+                if name.len() <= 64
+                    && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)) =>
+            {
+                Target::Container(name)
+            }
+            (None, Some(toml::Value::String(path)))
+                if Path::new(&path).is_absolute() && !path.contains('\0') =>
+            {
+                Target::Program(path.into())
+            }
+            _ => return Err("select one worker target"),
+        };
+        if !table.values().all(|v| valid(v, 1)) {
+            return Err("invalid worker option");
+        }
+        let options = json!(table);
+        if options.to_string().len() > 16384 {
+            return Err("oversized worker options");
+        }
+        let serde_json::Value::Object(options) = options else {
+            unreachable!()
+        };
+        Ok(Self { target, options })
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, serde::Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,8 +201,18 @@ struct Batch {
     status: String,
     engine_version: String,
     policy_version: String,
+    #[serde(default, deserialize_with = "confirmed")]
+    options: Option<Options>,
     items: Vec<Row>,
 }
+
+// A legacy response omits the field. Explicit null is invalid.
+fn confirmed<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Row {
@@ -191,6 +270,7 @@ fn worker_findings(
     let weak = if git { scanner.git.weak } else { Weak::Review };
     let b: Batch = serde_json::from_slice(bytes).map_err(|_| ())?;
     if b.version != 1
+        || b.options.as_ref() != scanner.configured(git).map(|w| &w.options)
         || b.status != "complete"
         || b.engine_version != "1.0.0"
         || b.policy_version.len() != 16
@@ -289,8 +369,9 @@ impl Scanner {
     }
 
     pub fn git_detectors(&self) -> impl serde::Serialize + '_ {
+        // A legacy executable still serializes as just its path.
         (
-            self.git_worker.as_deref().or(self.worker.as_deref()),
+            self.worker_for(true),
             self.gitleaks.as_deref(),
             &self.ignore,
             &self.gitleaks_rules,
@@ -332,21 +413,53 @@ impl Scanner {
         Ok(updated)
     }
 
-    pub fn daemon_path(&self) -> Result<PathBuf, ()> {
-        if self.worker.is_none()
-            && let Some(path) = &self.git_worker
-        {
-            return Ok(path.clone());
+    fn worker_for(&self, git: bool) -> Option<&Worker> {
+        if git {
+            self.git_worker.as_ref().or(self.worker.as_ref())
+        } else {
+            self.worker.as_ref()
         }
-        self.worker_path()
     }
 
-    fn worker_path(&self) -> Result<PathBuf, ()> {
-        if let Some(path) = &self.worker {
+    fn configured(&self, git: bool) -> Option<&WorkerConfig> {
+        match self.worker_for(git) {
+            Some(Worker::Configured(worker)) => Some(worker),
+            _ => None,
+        }
+    }
+
+    fn target(&self, git: bool) -> Option<&Target> {
+        self.configured(git).map(|w| &w.target)
+    }
+
+    fn daemon_uses_git(&self) -> bool {
+        // A Git-only program must not replace the default context client.
+        (self.worker.is_none() && !matches!(self.target(true), Some(Target::Program(_))))
+            || matches!(self.target(false), Some(Target::Program(_)))
+    }
+
+    pub fn daemon_container(&self) -> Option<&str> {
+        match self.target(self.daemon_uses_git()) {
+            Some(Target::Container(name)) => Some(name),
+            _ => None,
+        }
+    }
+
+    pub fn daemon_path(&self) -> Result<PathBuf, ()> {
+        let git = self.daemon_uses_git();
+        if matches!(self.target(git), Some(Target::Program(_))) {
+            return Err(());
+        }
+        self.worker_path(git)
+    }
+
+    fn worker_path(&self, git: bool) -> Result<PathBuf, ()> {
+        if let Some(Worker::Executable(path)) = self.worker_for(git) {
             return Ok(path.clone());
         }
         Ok(PathBuf::from(std::env::var_os("HOME").ok_or(())?).join(".local/bin/privacy-filter"))
     }
+
     fn from_config(raw: &str) -> Result<Self, ()> {
         let mut scanner: Self = toml::from_str(raw).map_err(|_| ())?;
         scanner.personal = scanner.ignore.compile()?;
@@ -376,24 +489,34 @@ impl Scanner {
         if text.len() > 512 * 1024 || text.contains('\0') {
             return Err(());
         }
-        self.worker_scan(&self.worker_path()?, text, false, true)
+        self.worker_scan(text, false, true)
     }
 
-    fn worker_scan(
-        &self,
-        path: &Path,
-        text: &str,
-        git: bool,
-        model_only: bool,
-    ) -> Result<Vec<Finding>, ()> {
-        let request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
-        let data = request.to_string().into_bytes();
+    fn worker_scan(&self, text: &str, git: bool, model_only: bool) -> Result<Vec<Finding>, ()> {
+        let mut request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
         let timeout = if git { 170 } else { 6 };
-        let auto = self.autostart() && path == self.daemon_path()?;
-        if let Some(answer) = crate::daemon::request(path, auto, &data, timeout)? {
-            return worker_findings(self, &answer, text, model_only, git);
+        if let Some(worker) = self.configured(git) {
+            request["options"] = json!(worker.options);
         }
-        let (code, b) = invoke(path, &[], data, timeout)?;
+        let target = self.target(git);
+        let path = match target {
+            Some(Target::Program(path)) => path.clone(),
+            _ => self.worker_path(git)?,
+        };
+        let container = if let Some(Target::Container(name)) = target {
+            request["container"] = json!(name);
+            Some(name.as_str())
+        } else {
+            None
+        };
+        let data = request.to_string().into_bytes();
+        if !matches!(target, Some(Target::Program(_))) {
+            let auto = self.autostart() && path == self.daemon_path()?;
+            if let Some(answer) = crate::daemon::request(&path, container, auto, &data, timeout)? {
+                return worker_findings(self, &answer, text, model_only, git);
+            }
+        }
+        let (code, b) = invoke(&path, &[], data, timeout)?;
         if code != 0 {
             return Err(());
         }
@@ -422,13 +545,8 @@ impl Scanner {
         if text.is_empty() {
             return Ok(hits);
         }
-        let worker = if git {
-            self.git_worker.as_ref().or(self.worker.as_ref())
-        } else {
-            self.worker.as_ref()
-        };
-        if let Some(path) = worker {
-            hits.extend(self.worker_scan(path, text, git, false)?);
+        if self.worker_for(git).is_some() {
+            hits.extend(self.worker_scan(text, git, false)?);
         }
         if git
             && let Some(path) = &self.gitleaks
@@ -677,4 +795,48 @@ presets = ["git_short_hash", "checksum"]
     assert!(suppressed("SHA-256: ", &"a".repeat(64), ""));
     assert!(!suppressed("SHA-256: ", &"a".repeat(40), ""));
     assert!(!suppressed("password=", &"a".repeat(64), ""));
+}
+
+#[test]
+fn container_options_are_opaque_confirmed_and_bound_to_git() {
+    let identity = |s: &Scanner| serde_json::to_value(s.git_detectors()).unwrap();
+    let config = "[worker]\ncontainer='vendor-1'\nthreshold=0.85\nlanguages=['ru','en']\n[worker.flags]\nstrict=true";
+    let scanner = Scanner::from_config(config).unwrap();
+    for change in [
+        config.replace("0.85", "0.9"),
+        config.replace("vendor-1", "vendor-2"),
+        config.replace("container='vendor-1'", "program='/bin/demo'"),
+        config.replace("true", "false"),
+    ] {
+        assert_ne!(
+            identity(&scanner),
+            identity(&Scanner::from_config(&change).unwrap())
+        );
+    }
+    assert_eq!(identity(&Scanner::default()).as_array().unwrap().len(), 4);
+    for invalid in [
+        "[worker]\nmodel='x'",
+        "[worker]\ncontainer='--help'",
+        "[git_worker]\ncontainer='../x'",
+        "[worker]\ncontainer='test'\nx=inf",
+    ] {
+        assert!(Scanner::from_config(invalid).is_err());
+    }
+    let mut batch = json!({"version":1,"status":"complete","engine_version":"1.0.0","policy_version":"0000000000000000",
+        "items":[{"id":"1","status":"complete","findings":[]}]});
+    let accepts = |b: &serde_json::Value| {
+        worker_findings(
+            &scanner,
+            &serde_json::to_vec(b).unwrap(),
+            "test",
+            true,
+            false,
+        )
+        .is_ok()
+    };
+    assert!(!accepts(&batch));
+    batch["options"] = json!({"threshold":0.85,"languages":["ru","en"],"flags":{"strict":true}});
+    assert!(accepts(&batch));
+    batch["options"]["flags"]["strict"] = json!(false);
+    assert!(!accepts(&batch));
 }

@@ -26,28 +26,32 @@ elif 'inspect' in sys.argv:
     with (home/'inspections').open('a') as f:
         print('checked', file=f)
     safe = not (home/'unsafe').exists() and sys.argv[-1] != 'other'
-    print('fake none none' if safe else 'fake bridge none')
+    print(sys.argv[-1] + ' none none' if safe else 'fake bridge none')
 else:
-    assert 'exec' in sys.argv and '-c' in sys.argv
+    assert 'exec' in sys.argv
     assert 'UNRELATED_TEST_VARIABLE' not in os.environ
     with (home/'connections').open('a') as f:
         print('opened', file=f)
+    os.environ['TEST_TARGET'] = sys.argv[sys.argv.index('-i')+1]
     os.environ['PYTHONPATH'] = str(home) + os.pathsep + str(home/'engine')
+    if sys.argv[-2:] == ['privacy-worker', '--stream']:
+        os.execv(sys.executable, [sys.executable, '-u', '-c', 'from persistent import STREAM; exec(STREAM)'])
     os.execv(sys.executable, [sys.executable, '-u', '-c', sys.argv[-1]])
 """
 
 BRIDGE = """
 from pathlib import Path
-from detect import process
 import json
 
 WIRE_LIMIT = 4 * 1024 * 1024
 
 class Model:
-    def spans(self, text):
-        return []
+    def spans(self, text, options, *, profile):
+        if options.get("sensitivity") == "sensitive" or self.engine == "second":
+            yield 0, len(text), "SECRET"
 
 def exchange(data):
+    from detect import process
     if data == b'ping':
         return b'ready'
     if (Path.home()/'pause').exists():
@@ -56,7 +60,14 @@ def exchange(data):
         time.sleep(10)
     if (Path.home()/'disconnect').exists():
         raise OSError()
-    answer = json.dumps(process(json.loads(data), Model())).encode()
+    import os
+    req = json.loads(data)
+    assert 'container' not in req
+    model = Model()
+    model.engine = req.get("options", {}).get("model", "default")
+    if 'options' in req:
+        assert os.environ["TEST_TARGET"] in ("vendor", "alternate")
+    answer = json.dumps(process(req, model)).encode()
     if (Path.home()/'double').exists():
         return answer + bytes([10]) + answer
     return answer
@@ -91,6 +102,53 @@ class Daemon(unittest.TestCase):
 
     def scan(self):
         return self.command("scan", "--detector", "model")
+
+    def test_git_only_program_preserves_default_context_transport(self):
+        self.config.write_text("daemon=true\n[git_worker]\nprogram='/missing/git-only'\n")
+        self.scan()
+        self.assertEqual(self.state(), "running")
+
+    def test_program_transport_never_starts_docker(self):
+        tool = self.home / "standalone tool"
+        tool.write_text("""#!/usr/bin/env python3
+import sys, json
+req = json.load(sys.stdin)
+assert len(sys.argv) == 1 and set(req) == {'version','profile','mode','items','options'}
+assert req['options'] == {'language':'ru','threshold':0.75,'flags':[True,False]}
+print(json.dumps(dict(version=1, engine_version="1.0.0", policy_version="0"*16,
+    status="complete", options=req["options"], items=[dict(id="1",status="complete",findings=[])])))
+""")
+        tool.chmod(0o700)
+        config = f"daemon=true\n[worker]\nprogram='{tool}'\nlanguage='ru'\nthreshold=0.75\nflags=[true,false]\n"
+        self.config.write_text(config)
+        self.scan()
+        self.assertEqual(self.state(), "stopped")
+        self.assertFalse((self.home / "inspections").exists())
+        self.config.write_text(config+"container='vendor'\n")
+        self.assert_scan_failed()
+        self.config.write_text("[worker]\nprogram='relative'\n")
+        self.assert_scan_failed()
+
+    def test_options_reuse_stream_and_container_switch_reconnects(self):
+        self.config.write_text("[worker]\ncontainer='vendor'\n")
+        self.command("daemon", "start")
+        for name, model, code in (("vendor", "first", 0), ("vendor", "second", 1),
+                                  ("alternate", "first", 0), ("alternate", "second", 1)):
+            self.config.write_text(f"[worker]\ncontainer='{name}'\nmodel='{model}'\n")
+            result = self.command("scan", "--detector", "model", check=False)
+            self.assertEqual(result.returncode, code)
+        self.assertEqual(len((self.home / "connections").read_text().splitlines()), 2)
+        self.config.write_text("[worker]\ncontainer='other'\n")
+        self.assert_scan_failed()
+
+    def test_decoder_switches_without_restarting(self):
+        self.config.write_text("[worker]\ncontainer='vendor'\n")
+        self.command("daemon", "start")
+        for mode, code in (("precise", 0), ("sensitive", 1), ("balanced", 0)):
+            self.config.write_text(f"[worker]\ncontainer='vendor'\nsensitivity='{mode}'\n")
+            result = self.command("scan", "--detector", "model", check=False)
+            self.assertEqual(result.returncode, code)
+        self.assertEqual((self.home / "connections").read_text().splitlines(), ["opened"])
 
     def test_manual(self):
         self.assertEqual(self.state(), "stopped")

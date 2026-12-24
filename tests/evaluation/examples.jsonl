@@ -1,0 +1,4 @@
+{"id":"a","text":"Mark blue","expected":[[5,9]]}
+{"id":"b","text":"🔷 метка","expected":[[5,15]]}
+{"id":"c","text":"Keep this","expected":[]}
+{"id":"d","text":"Без метки","expected":[]}

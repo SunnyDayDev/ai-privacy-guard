@@ -503,6 +503,8 @@ fn shared_policy_is_strictly_data_only() {
     let path = d.join(".ai-privacy-guard.toml");
     for invalid in [
         "worker='SyntheticCanary'\n[git]\nweak='report'\n",
+        "[worker]\ncontainer='demo'\n",
+        "[model]\ndecoder='viterbi'\nsensitivity='precise'\n",
         "[git]\nweak='off'\n",
         "[git]\nweak='report'\n[git.projects.dir]\nweak='block'\n",
         &format!("[git]\nweak='report'\n#{}", "x".repeat(16384)),
@@ -934,4 +936,380 @@ fn file_path_modes_ignore_only_the_matching_finding() {
             Some(1)
         );
     }
+}
+
+#[test]
+fn explicit_authentication_values_are_covered_without_a_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    for (prefix, value, suffix) in [
+        ("🔑 Пароль от Wi-Fi у нас ", "DemoPass42", ""),
+        ("Ключ для входа — ", "demo6789", ""),
+        ("Пароль от архива: «", "два слова 52", "»"),
+        ("Парольная фраза — ", "три слова здесь", "\nПодробнее"),
+        ("Use “", "alpha beta 42", "” as the password."),
+        ("Use ", "demo-4567", " as the signing secret"),
+        ("Service key:\n```\n", "demo-token", "\n```"),
+        ("Код подтверждения: ", "491 002", "."),
+        ("", "490002", " — ваш одноразовый код"),
+        ("Your verification code is ", "7491", "."),
+        ("", "654 987", " is your sign-in code"),
+        ("Set-Cookie: sid=", "DemoValue", "; HttpOnly"),
+        ("Cookie: lang=fr; session_id=", "DemoValue", "; theme=dark"),
+        ("curl -u demo:", "DemoValue", " https://service.invalid/"),
+        ("tool --api-key ", "DemoValue", " sync"),
+        ("WIFI:T:WPA;S:Guest;P:", "DemoValue", ";;"),
+        ("redis://:", "DemoValue", "@cache.invalid/"),
+    ] {
+        let out = run(
+            dir.path(),
+            &["scan", "--detector", "rules"],
+            &format!("{prefix}{value}{suffix}"),
+        );
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            response["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["start"] == prefix.len() && h["end"] == prefix.len() + value.len())
+        );
+        assert_eq!(
+            response["decision"],
+            if prefix == "redis://:" {
+                "block"
+            } else {
+                "review"
+            }
+        );
+    }
+    for text in [
+        "Как изменить пароль от WiFi на устройстве?",
+        "HTTP status code: 404",
+        "Код ошибки 12345",
+        "Cookie: theme=dark",
+        "curl -u demo:$PASS https://service.invalid",
+        "tool --api-key ${EXAMPLE}",
+        "Please use a password manager",
+        "Update the service key tomorrow",
+    ] {
+        assert!(
+            run(dir.path(), &["scan", "--detector", "rules"], text)
+                .status
+                .success()
+        );
+    }
+}
+
+#[test]
+fn bilingual_disclosures_and_technical_lookalikes() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |text: &str| {
+        let out = run(dir.path(), &["scan", "--detector", "rules"], text);
+        assert!(matches!(out.status.code(), Some(0 | 1)));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    for (i, (left, value, right)) in [
+        ("Резервная парольная фраза теперь «", "мак и ясень", "»."),
+        ("I chose '", "green cloud", "' as my master password"),
+        ("The vault passphrase is\n", "soft blue night", "\nThanks"),
+        ("Новый токен доступа теперь ", "DemoA4z7Bg", "."),
+        (
+            "Для синхронизации выдали ",
+            "Af2g3h89",
+            " в качестве ключа API",
+        ),
+        ("Login code sent by SMS: ", "231487", "."),
+        ("Ваш код из СМС для авторизации — ", "4438", ""),
+        ("", "135740", " is your one-time password"),
+        ("Код с обратной стороны карты ", "731", "."),
+        ("PIN-код для входа: ", "1519", ""),
+        ("redis-cli -a ", "CacheExample", " PING"),
+        ("docker login -p ", "RegistryExample", " demo.invalid"),
+        ("app --access-token ", "ToolExample", " status"),
+        (
+            "Cookie: lang=fr; theme=dark; auth_session=",
+            "DemoValue",
+            "; SameSite=Lax",
+        ),
+        ("curl --cookie 'sid=", "Example", "' https://demo.invalid"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let result = check(&format!("{left}{value}{right}"));
+        assert!(
+            result["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["start"].as_u64().unwrap() as usize <= left.len()
+                    && h["end"].as_u64().unwrap() as usize >= left.len() + value.len()),
+            "case {i}"
+        );
+    }
+    for (i, text) in [
+        "The password is required for verification",
+        "def use_token(token: str) -> bool:",
+        "const secret = await vault.get(name);",
+        "enter PIN in 3600 seconds",
+        "Код ошибки в приложении 54321",
+        "Код страны 1234",
+        "Build status code 401",
+        "ssh -p 12345 demo.invalid",
+        "git add -a file",
+        "Поменяй пароль и проверь сборку 20261224",
+        "How do I reset my password?",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(check(text)["decision"], "allow", "benign {i}");
+    }
+    for value in ["required", "str", "await"] {
+        assert_eq!(check(&format!("password={value}"))["decision"], "review");
+    }
+}
+
+#[test]
+fn punctuation_and_context_do_not_truncate_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    for (i, (left, value, right)) in [
+        ("Добавил ", "Test3.DemoKey12", " в качестве токена."),
+        ("Changed the shared key to ", "A5test9", " for the preview"),
+        ("Чтобы открыть архив, введите фразу «", "мак поле лес", "»."),
+        ("Приложение прислало код ", "812394", "."),
+        ("{\"cookies\":{\"sessionid\":\"", "Example", "\"}}"),
+        ("Ваш CVV-код: ", "121", "."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = run(dir.path(), &["scan"], &format!("{left}{value}{right}"));
+        let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            response["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["start"] == left.len() && h["end"] == left.len() + value.len()),
+            "case {i}"
+        );
+    }
+    for text in [
+        "Click the password reset button “Continue”",
+        "Код ошибки 5041",
+        "Cookie: theme=dark",
+    ] {
+        assert!(run(dir.path(), &["scan"], text).status.success());
+    }
+}
+
+#[test]
+fn references_in_calls_and_authentication_phrases() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |text: &str| run(dir.path(), &["scan", "--detector", "rules"], text);
+    for text in [
+        r#"client.init(api_key=os.getenv("SERVICE_KEY"))"#,
+        "ValueError: password is required",
+        "Build status code 1045",
+        "Код ошибки 504, карта не загружена",
+    ] {
+        assert_eq!(check(text).status.code(), Some(0));
+    }
+    for text in [
+        r#"api_key=os.getenv("NAME", "fallback")"#,
+        r#"api_key=os.getenv("NAME")+suffix"#,
+        "пароль=required",
+        "На карте сзади есть код, вот он: 724",
+        "181 — CVV для тестовой оплаты",
+        "Your one-time password for checkout is 342984",
+        "код двухфакторной аутентификации: 529204",
+        "234879 from the authenticator app",
+        "Временный API-ключ для карт — `AB93ExamplE`",
+        "Кодовая фраза от старой копии — «проба проверки»",
+        "I used `many short words` as my password",
+    ] {
+        assert_eq!(check(text).status.code(), Some(1));
+    }
+}
+
+#[test]
+fn additional_provider_formats_need_a_body() {
+    let dir = tempfile::tempdir().unwrap();
+    for (prefix, size) in [("npm_", 36), ("glpat-", 20), ("AIza", 35)] {
+        let scan = |value| run(dir.path(), &["scan"], value);
+        assert_eq!(scan(prefix).status.code(), Some(0));
+        assert_eq!(
+            scan(&format!("{prefix}{}", "x".repeat(size))).status.code(),
+            Some(1)
+        );
+    }
+}
+
+#[test]
+fn interchange_and_natural_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |text: &str| run(dir.path(), &["scan", "--detector", "rules"], text);
+    for (i, (left, value, right)) in [
+        ("Пароль к сервису = ", "музыка8192", "."),
+        ("Используй ", "Brief.5demo", " как пароль"),
+        ("", "Fox!56798", " is my new password"),
+        ("Password for the admin panel: ", "Tea.19box", ""),
+        ("Пароль на документ: «", "берег моря", "»"),
+        ("Unlock phrase for the disk is “", "seed leaf tree", "”"),
+        ("", "983-042", " is my verification code"),
+        ("Recovery code for login: ", "92834172", ""),
+        ("<password>", "City8bridge", "</password>"),
+        ("Title,Username,Password\nDemo,test,\"", "City8bridge", "\""),
+        ("mysql -uroot -p", "Try67Demo", " database"),
+        ("http GET https://demo.invalid -a user:", "Test!123", ""),
+        (r#"{"name":"sessionid","value":""#, "Synthetic123", r#""}"#),
+        (
+            "Authorization: Token ",
+            "1234567890123456789012345678901234567890",
+            "",
+        ),
+        (r#"h.Set("X-Api-Key", ""#, "Sample5key", r#"")"#),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = check(&format!("{left}{value}{right}"));
+        let hits: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            hits["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["start"].as_u64().unwrap() <= left.len() as u64
+                    && h["end"].as_u64().unwrap() >= (left.len() + value.len()) as u64),
+            "positive {i}"
+        );
+    }
+    for (i, text) in [
+        "password = vault.read(\"dev/credential\")",
+        "function auth(password: string): void {}",
+        "password=$env:EXAMPLE",
+        "password=${KEY:?missing}",
+        "password=••••••",
+        "password=[hidden]",
+        "Title,Username,Password\n",
+        "ssh -p22334 host",
+        "Нужен пароль для сервиса 2024 года?",
+        "Какие требования к паролю для Wi-Fi?",
+        "Status code: 443-421",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(check(text).status.code(), Some(0), "negative {i}");
+    }
+    for text in [
+        "password=${KEY:-fallback}",
+        "password=$env:KEY+fragment",
+        "password=[hidden]extra",
+        "password=vault.read(\"demo\") + secret",
+        "password = 'demo example'",
+    ] {
+        let out = check(text);
+        assert_eq!(out.status.code(), Some(1));
+        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(body["findings"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn export_columns_and_store_fallbacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "Username,Password,URL\r\nfirst,Example1,local\r\nsecond,Example2,example";
+    let out = run(dir.path(), &["scan"], text);
+    let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let findings = response["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2);
+    for (i, start) in text.match_indices("Example").map(|(i, _)| i).enumerate() {
+        assert_eq!(findings[i]["start"], start);
+        assert_eq!(findings[i]["end"], start + 8);
+    }
+    assert_eq!(
+        run(
+            dir.path(),
+            &["scan"],
+            "secret = await vault.get(name, 'fallback')"
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn disclosure_context_and_program_expressions() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = |text: &str| run(dir.path(), &["scan", "--detector", "rules"], text);
+    for (i, (left, value, right)) in [
+        ("My password for this device remains ", "Task71Demo!", "."),
+        ("Пароль от рабочей сети ", "Unknown123!", "."),
+        ("Старый пароль пользователя базы «", "гора дом вода", "»"),
+        ("This needs a passphrase. Enter “", "lake river sea", "”"),
+        ("Recovery phrase: ", "red blue yellow", "\n"),
+        ("WPA3 key: ", "mytestwifi", ""),
+        ("psk=", "abcd1234", ""),
+        ("Login code from the app, ", "653419", ""),
+        ("", "423-641", " — код для авторизации"),
+        ("Code to sign in on the laptop: ", "234567", ""),
+        ("api.setToken('", "exampleToken", "')"),
+        ("sshpass -p ", "example", " ssh demo.invalid"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let response = check(&format!("{left}{value}{right}"));
+        let hits: Value = serde_json::from_slice(&response.stdout).unwrap();
+        assert!(
+            hits["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|h| h["start"].as_u64().unwrap() <= left.len() as u64
+                    && h["end"].as_u64().unwrap() >= (left.len() + value.len()) as u64),
+            "positive {i}"
+        );
+    }
+    for (i, text) in [
+        "assert data.token is None",
+        "let pwd = await promptPassword();",
+        "Reset password on router AC-5678?",
+        "Rename the password hint to \"Use 14 characters\"",
+        "Поменяй пароль от WiFi на устройстве AB-123456",
+        "API key length changed in v2.12.45",
+        "Смена пароля на телефоне Galaxy A55",
+        "Введите пароль в поле «Значение»",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(check(text).status.code(), Some(0), "negative {i}");
+    }
+    for text in [
+        "password=None",
+        "password = await promptPassword('test')",
+        "password=[enter password here]",
+    ] {
+        assert_eq!(check(text).status.code(), Some(1));
+    }
+    let conf = dir.path().join(".config/ai-privacy-guard");
+    std::fs::create_dir_all(&conf).unwrap();
+    std::fs::write(
+        conf.join("config.toml"),
+        "[ignore]\npresets=['placeholder']",
+    )
+    .unwrap();
+    for text in ["password=[enter password here]", "пароль: [введите пароль]"] {
+        assert_eq!(check(text).status.code(), Some(0));
+    }
+    assert_eq!(
+        check("password=[enter password here]suffix").status.code(),
+        Some(1)
+    );
 }
