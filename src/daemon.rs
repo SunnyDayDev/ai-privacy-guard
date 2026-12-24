@@ -84,7 +84,7 @@ pub fn stop() -> Result<(), ()> {
     Ok(())
 }
 
-pub fn start(path: &Path) -> Result<(), ()> {
+pub fn start(path: &Path, container: Option<&str>) -> Result<(), ()> {
     if !path.is_absolute() {
         return Err(());
     }
@@ -116,6 +116,10 @@ pub fn start(path: &Path) -> Result<(), ()> {
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONSAFEPATH", "1")
         .env("AI_PRIVACY_SERVE_WORKER", path)
+        .env(
+            "AI_PRIVACY_INITIAL_CONTAINER",
+            container.unwrap_or_default(),
+        )
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -143,11 +147,17 @@ pub fn start(path: &Path) -> Result<(), ()> {
 }
 
 /// None selects the original one-shot transport. Never retry a submitted payload.
-pub fn request(path: &Path, auto: bool, data: &[u8], timeout: u64) -> Result<Option<Vec<u8>>, ()> {
+pub fn request(
+    path: &Path,
+    container: Option<&str>,
+    auto: bool,
+    data: &[u8],
+    timeout: u64,
+) -> Result<Option<Vec<u8>>, ()> {
     let mut stream = match connect()? {
         Some(s) => s,
         None if auto => {
-            start(path)?;
+            start(path, container)?;
             connect()?.ok_or(())?
         }
         None => return Ok(None),

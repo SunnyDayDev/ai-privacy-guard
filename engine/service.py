@@ -6,13 +6,14 @@ import json
 import os
 
 from persistent import CLIENT, REPLY_LIMIT, SOCKET, STREAM, WIRE_LIMIT
-from protocol import failure, validate, verify
+from protocol import failure, payload, target, validate, verify
 
 
 class Connection:
     def __init__(self, target):
         self.target = target
         self.proc = None
+        self.container = None
 
     @property
     def connected(self):
@@ -29,19 +30,23 @@ class Connection:
                     proc.kill()
                 await proc.wait()
 
-    async def connect(self):
-        command, env = await asyncio.to_thread(self.target)
+    async def connect(self, container):
+        command, env = await asyncio.to_thread(self.target, container)
+        self.container = container
+        entry = ["privacy-worker", "--stream"] if container else ["python", "-u", "-c", STREAM]
         self.proc = await asyncio.create_subprocess_exec(
-            *command, "python", "-u", "-c", STREAM, env=env,
+            *command, *entry, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, limit=REPLY_LIMIT + 1)
         if await self.proc.stdout.readline() != b"ready\n":
             raise OSError()
 
     async def exchange(self, req):
-        if not self.connected:
-            await self.connect()
-        data = json.dumps(req, ensure_ascii=False).encode()
+        container = target(req)
+        if not self.connected or self.container != container:
+            await self.close()
+            await self.connect(container)
+        data = payload(req)
         if len(data) > WIRE_LIMIT:
             raise OverflowError()
         self.proc.stdin.write(data + b"\n")
@@ -87,7 +92,7 @@ class Service:
             result.set_result(reply)
 
     async def submit(self, req):
-        validate(req)
+        validate(req, host=True)
         future = asyncio.get_running_loop().create_future()
         priority = {"context": 0, "mail": 1, "git": 2}[req["profile"]]
         self.queue.put_nowait((priority, next(self.serial), req, future))
@@ -132,7 +137,8 @@ async def run(worker, container, target):
     connection = Connection(target)
     service = Service(worker, container, connection)
     try:
-        await asyncio.wait_for(connection.connect(), 4)
+        initial = os.environ.pop("AI_PRIVACY_INITIAL_CONTAINER", "") or None
+        await asyncio.wait_for(connection.connect(initial), 4)
         server = await asyncio.start_unix_server(service.handle, path=str(SOCKET),
                                                  limit=WIRE_LIMIT + 1)
         task = asyncio.create_task(service.process())

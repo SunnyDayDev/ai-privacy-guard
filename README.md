@@ -307,9 +307,9 @@ profile independently applies the first eight presets below to model secrets.
 | `git_ref` | Simple branch, tag and remote paths starting with `refs/heads/`, `refs/tags/` or `refs/remotes/` |
 | `docker_digest` | `sha256:` followed by 64 lowercase hex digits |
 | `env_ref` | `$NAME`, `${NAME}` or `process.env.NAME` with an ASCII variable name |
-| `env_ref_extended` | A quoted variable name in `os.getenv("NAME")`, `System.getenv("NAME")` or `os.environ["NAME"]` |
+| `env_ref_extended` | A quoted variable name in `os.getenv("NAME")`, `System.getenv("NAME")` or `os.environ["NAME"]`, PowerShell `$env:NAME`, or a required-variable check `${NAME:?}` with an optional `missing` or `required` marker |
 | `ci_ref` | Simple CI lookups such as `${{ secrets.NAME }}` or `${{ vars.NAME }}` |
-| `redacted` | `[REDACTED]`, `[SECRET]`, `[TOKEN]`, `[PASSWORD]` or at least four asterisks |
+| `redacted` | `[REDACTED]`, `[SECRET]`, `[TOKEN]`, `[PASSWORD]` or `[hidden]`, or at least four asterisks or bullet dots |
 | `unix_permissions` | A file type (`-`, `b`, `c`, `d`, `l`, `p` or `s`) and nine Unix permission characters, optionally followed by `@`. Examples include `drwxr-xr-x@`, `-rw-r--r--` and `drwxrwxrwt`. |
 | `git_hash` | Exactly 40 or 64 lowercase ASCII hexadecimal digits, even without a Git marker |
 
@@ -330,7 +330,7 @@ where appropriate. The `code` model profile independently includes both
 | `full_file_path` | All simple paths plus drive paths like `C:\Users\demo\file.txt`, explicit relative paths like `./src/main.rs` and `.\src\main.rs`, and directory names like `Application Support/` |
 | `ulid` | 26 uppercase Crockford Base32 characters starting with 0–7 |
 | `template_ref` | Simple dotted lookups such as `{{ name }}` or `{{ .Values.name }}` |
-| `placeholder` | `CHANGE_ME` or `YOUR_` / `REPLACE_` followed by uppercase ASCII words separated by single underscores. The prefixed forms allow paired angle brackets, as in `YOUR_SERVICE_TOKEN` or `<REPLACE_CLIENT_SECRET>`. |
+| `placeholder` | `CHANGE_ME` or `YOUR_` / `REPLACE_` followed by uppercase ASCII words separated by single underscores. The prefixed forms allow paired angle brackets, as in `YOUR_SERVICE_TOKEN` or `<REPLACE_CLIENT_SECRET>`. Also accepts bracketed instructions such as `[enter password here]` and `[введите пароль]`. |
 
 For example, the assignment rule flags `token=YOUR_SERVICE_TOKEN` by default.
 Enabling `placeholder` exempts that value from the assignment rule. A separate
@@ -400,10 +400,17 @@ general exemption.
 | Model | `standard` (default) | Apply configured exceptions and skip the short blob ID in an exact Privacy Guard Git diagnostic |
 | Model | `contextual` | Apply the eight contextual presets to model secret predictions |
 | Model | `code` | Extend `contextual` with `uuid` and `git_hash` for model secrets |
+| Model | `technical` | Extend standard filtering for model secrets resembling technical metadata, labeled network names, environment references and build identifiers |
 | Model | `strict` | Keep model predictions even when an exception matches and block them in Git |
 | Gitleaks | `standard` (default) | Keep the usual stdin scan |
 | Gitleaks | `strict` | Also disregard inline `gitleaks:allow` comments |
 | Gitleaks | `deep` | Apply strict behavior with a maximum decoding depth of 10 |
+
+The opt-in `technical` profile can hide real credentials that look like
+metadata, especially standalone UUIDs, BB identifiers, file paths and network names.
+It checks only model SECRET findings. Built-in rules can still catch an
+independent disclosure. Avoid this profile if your secrets use these formats.
+See the [evaluation methodology](tests/evaluation/README.md).
 
 Profiles adjust [configured detectors](#optional-detectors). They never
 install or enable a worker, change model weights, adjust confidence or
@@ -708,28 +715,98 @@ New locations or changed categories are reviewed independently.
 
 ## Optional detectors
 
-Create `~/.config/ai-privacy-guard/config.toml` yourself. Set only the
-detectors you want to require, using absolute paths to trusted local programs.
+Configure only the detectors you require in
+`~/.config/ai-privacy-guard/config.toml`. Choose exactly one target per worker.
+The following examples are alternatives.
+
+**Container** — [start the worker and model](docs/worker.md) and install the
+matching host client at `~/.local/bin/privacy-filter`.
 
 ```toml
-worker = "/absolute/path/to/ai-privacy-guard/bin/privacy-filter"
-gitleaks = "/absolute/path/to/gitleaks"
+[worker]
+container = "ai-privacy-guard-filter"
+model = "privacy-guard-kordon"
+sensitivity = "balanced"
 ```
 
-The [Docker worker](docs/worker.md) adds local CPU classification to both
-Git and context checks. Use `git_worker` in place of `worker` to keep model
-checks exclusive to Git and run built-in rules on interactive input. If
-both are set, Git uses `git_worker`. [Gitleaks](https://github.com/gitleaks/gitleaks)
-adds a second Git check via stdin, tested with 8.30.1. Configured detectors
-must succeed. No input is sent to a cloud model. A slow worker can exceed
-interactive deadlines. Start with synthetic input and expect false positives,
-particularly in code, fixtures and lockfiles.
+**Program** — use an absolute path to a trusted local executable speaking
+[Worker API v1](docs/worker.md#worker-api-v1). It runs once per scan without
+a shell, Docker or the daemon.
+
+```toml
+[worker]
+program = "/absolute/path/to/ai-privacy-guard/examples/local-model/adapter.py"
+model = "local-demo"
+case_sensitive = false
+```
+
+The example detects a synthetic marker only. See the [adapter tutorial](examples/local-model/README.md)
+before connecting an actual detector. Both targets receive all fields except
+the selected target as JSON `options` on stdin. The reference worker uses
+`model` for routing and forwards the remaining options to the adapter.
+Use only non-sensitive configuration values. Programs run with your account's
+permissions. The reference Docker services run without network access.
+
+Use `[git_worker]` for Git-only inspection. If both tables exist, Git uses
+`[git_worker]` and context uses `[worker]`. The original top-level
+`worker = "/absolute/path/to/client"` and `git_worker` strings remain valid
+for legacy v1 executables. Remove the corresponding string before adding a
+table. A target or option change requires fresh Git review. Shared repository
+policy cannot configure workers.
+
+To enable [Gitleaks](https://github.com/gitleaks/gitleaks), set
+`gitleaks = "/absolute/path/to/gitleaks"` **before** any tables. It adds
+a separate Git check via stdin, tested with 8.30.1. Configured detectors
+must succeed. Start with synthetic input and expect false positives and
+possible timeouts, particularly in code, fixtures and lockfiles.
+
+### Additional built-in checks
+
+The rules can request review for explicitly supplied access keys, quoted
+password phrases, authentication codes, session cookies, curl credentials,
+credential options and Wi-Fi QR passwords. They cover selected English and
+Russian expressions, including some card verification codes. Standalone
+npm, GitLab and Google API key formats also request review. Additional
+patterns cover selected database client flags, XML and simple tab or comma
+separated password exports with a username column. Embedded delimiters,
+multiline values and unfamiliar layouts can cause misses. URL passwords
+block even when the username is empty.
+The optional worker also recognizes Russian Wi-Fi disclosures with an
+intervening ownership phrase.
+
+In BB, **Rules + model** retains these review findings alongside model
+predictions. **Model only** omits rule findings. **Model + strong rules**
+keeps only mandatory rule blocks alongside predictions. A model miss can
+still allow a secret through. See [synthetic evaluation](tests/evaluation/README.md)
+for coverage and false alarms.
+
+### Select a local model
+
+| Reference worker option | Start from the checkout | Default decoding |
+| --- | --- | --- |
+| `model = "privacy-guard-openai"` (default) | `engine/start` | Argmax |
+| `model = "privacy-guard-kordon"` | `engine/start kordon` | Balanced Viterbi |
+
+Start both adapters for live switching or stop unused adapters to save
+memory. A model change takes effect on the next request without changing
+the worker connection. Kordon supports secret detection for context and Git.
+Use OpenAI for mail. A missing adapter causes an inspection failure. BB
+applies its configured failure policy.
+
+### Model sensitivity
+
+Set `decoder = "viterbi"` and optionally `sensitivity = "balanced"`,
+`"precise"` or `"sensitive"` inside the worker table. A sensitivity alone
+selects Viterbi. Only OpenAI accepts `decoder = "argmax"`, without
+sensitivity. Precise can reduce false positives and miss real secrets.
+Sensitive can cause additional alerts. See [model settings](docs/worker.md#model-decoding)
+and the [independent evaluation kit](tests/evaluation/README.md).
 
 ## Optional persistent model connection
 
 Use the CLI and [local client](docs/worker.md) from the same checkout.
 If you use BB, update the plugin with the CLI so the Projects view accepts
-the new status field. Start the Docker model first. By default, each model
+the new status field. Start the Docker worker and adapter first. By default, each model
 check opens its own connection.
 
 ```sh
@@ -753,7 +830,8 @@ privacy-guard daemon enable
 privacy-guard daemon status
 ```
 
-The next matching CLI model request starts it, including after a stop.
+The next matching container request starts it, including after a stop.
+Explicit program targets bypass the daemon even when autostart is enabled.
 Run `privacy-guard daemon disable` to turn off automatic startup. Use
 `privacy-guard daemon stop` as well to close an existing connection.
 Rules-only checks and status queries never start it. Both status commands
@@ -794,6 +872,6 @@ Remove a generated hook entirely only if it contains no other logic.
 Run `privacy-guard daemon disable`, then `privacy-guard daemon stop`.
 Verify with `privacy-guard status`
 before removing the CLI. Stop the
-optional worker with `docker compose -f engine/compose.yaml down`.
+optional workers with `docker compose -f engine/compose.yaml --profile kordon down`.
 
 [Architecture](docs/architecture.md) · [Behavior](openspec/specs/privacy-gates/spec.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache 2.0](LICENSE)

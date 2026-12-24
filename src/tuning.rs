@@ -45,6 +45,7 @@ impl Preset {
                 r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|(?:\$|process\.env\.)[A-Za-z_][A-Za-z0-9_]*"
             }
             Self::EnvRefExtended => concat!(
+                r"\$env:[A-Za-z_][A-Za-z0-9_]*|\$\{[A-Za-z_][A-Za-z0-9_]*:\?(?:missing|required)?\}|",
                 r#"(?:os|System)\.getenv\((?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*')\)"#,
                 r#"|os\.environ\[(?:"[A-Za-z_][A-Za-z0-9_]*"|'[A-Za-z_][A-Za-z0-9_]*')\]"#
             ),
@@ -53,11 +54,11 @@ impl Preset {
                 r"\{\{[ \t]*\.?[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*[ \t]*\}\}"
             }
             Self::Placeholder => {
-                r"CHANGE_ME|(?:YOUR|REPLACE)(?:_[A-Z]+)+|<(?:YOUR|REPLACE)(?:_[A-Z]+)+>"
+                r"\[(?:enter (?:your )?password(?: here)?|введите пароль)\]|CHANGE_ME|(?:YOUR|REPLACE)(?:_[A-Z]+)+|<(?:YOUR|REPLACE)(?:_[A-Z]+)+>"
             }
             Self::DockerDigest => r"sha256:[0-9a-f]{64}",
             Self::Ulid => r"[0-7][0-9A-HJKMNP-TV-Z]{25}",
-            Self::Redacted => r"\[(?:REDACTED|TOKEN|PASSWORD|SECRET)\]|\*{4,}",
+            Self::Redacted => r"\[(?:REDACTED|TOKEN|PASSWORD|SECRET|hidden)\]|•{4,}|\*{4,}",
         })
     }
 }
@@ -302,6 +303,7 @@ pub enum Model {
     Standard,
     Contextual,
     Code,
+    Technical,
     Strict,
 }
 #[derive(Clone, Copy, Default, PartialEq, Deserialize, Serialize)]
@@ -394,6 +396,96 @@ static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+// Model spans can include the field name or nearby punctuation. Accept only
+// bounded whole forms and never generalize an ID exemption to an assignment.
+fn technical_prediction(text: &str, start: usize, end: usize) -> bool {
+    static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&anchored(concat!(
+            r"(?i:[a-z_][a-z0-9_]{0,63})=(?:",
+            r"\$\{[a-zA-Z_][a-zA-Z_0-9]*\}|\$[a-zA-Z_][a-zA-Z_0-9]*|",
+            r"process\.env\.[a-zA-Z_][a-zA-Z_0-9]*)"
+        )))
+        .unwrap()
+    });
+    static METADATA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&anchored(concat!(
+            r"(?:(?:providerThreadId|trace_id|run_id|job_id|boot_id|request_id|correlation_id|project_id|threadId|requestId|X-Request-ID)[:=] ?)?",
+            r"(?i:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})",
+            r"|(?:[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})  [a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+",
+            r"|(?:@thread:)?(?:thr|proj|env|run|msg|turn|tool|call|evt|item)_[a-z0-9]{7,32}(?:#msg=[0-9]+)?",
+            r"|(?:postgres(?:ql)?|mysql|redis|mongodb)://(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?(?:/[a-zA-Z0-9_-]+)?",
+            r"|00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]",
+            r"|[a-zA-Z0-9._-]+-(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9+._-]*)\.(?:tar\.gz|tgz|zip)",
+            r#"|\{"(?:projectId|productId|threadId|requestId|traceId)":"[a-zA-Z0-9_-]{6,64}"(?:,"(?:active|open|count|enabled)":(?:true|false|[0-9]+))?\}"#,
+            r"|model=[a-zA-Z0-9._/-]+(?: (?:batch|tokens_per_second|latency_ms)=[0-9]+(?:\.[0-9]+)?)+",
+            r"|WIFI:T:nopass;S:[\p{L}0-9._ -]+;;"
+        ))).unwrap()
+    });
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:ssid(?: роутера)?|(?:имя|название) сети(?: wi-?fi)?|сеть|имя точки доступа(?: на телефоне)?|",
+            r"network name|имя сервера|тестовый логин|серийный номер(?: [а-яё-]+){0,3}|serial number)",
+            r"(?:[ \t]+(?:to|is|будет))?(?:[ \t]+|[ \t]*[:=—–][ \t]*)\z"
+        )).unwrap()
+    });
+    static NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A[\p{L}0-9][\p{L}0-9._-]{0,31}\z").unwrap());
+    static SENSITIVE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)password|passwd|passphrase|secret|token|key|bearer|auth|парол|токен|ключ|секрет",
+        )
+        .unwrap()
+    });
+    static PROVIDER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|glpat-|npm_|AIza|whsec_|hf_|eyJ)").unwrap()
+    });
+    static OBJECT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\A[a-f0-9]{7,64}:[a-zA-Z0-9._/-]+\z").unwrap());
+    if end - start > 256 {
+        return false;
+    }
+    let raw = &text[start..end];
+    if REFERENCE.is_match(raw) {
+        return true;
+    }
+    let prefix = &text[..start];
+    let left = &prefix[prefix.ceil_char_boundary(prefix.len().saturating_sub(128))..];
+    let line = left.rsplit('\n').next().unwrap_or("").trim_start();
+    if SENSITIVE.is_match(line) || PROVIDER.is_match(raw) {
+        return false;
+    }
+    let value = raw.trim_end_matches([',', ')', '`', '?', '.']);
+    if METADATA.is_match(value) || !file_path_presets(raw).is_empty() {
+        return true;
+    }
+    if line.ends_with("git show ") && OBJECT.is_match(raw) {
+        return true;
+    }
+    let name = value
+        .strip_prefix('«')
+        .and_then(|v| v.strip_suffix('»'))
+        .unwrap_or(value);
+    if LABEL.is_match(line) && NAME.is_match(name) {
+        return true;
+    }
+    // Require wireless context for an otherwise ambiguous connection target.
+    if line.ends_with("connected to ") && NAME.is_match(name) {
+        let tail = &text[end..];
+        let context = &tail[..tail.floor_char_boundary(tail.len().min(96))];
+        let sentence = context
+            .split('\n')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return sentence.contains("wi-fi") || sentence.contains("wifi");
+    }
+    matches!(line, "commit " | "blob " | "git checkout ")
+        && (7..=12).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 impl Effective {
     pub fn with_project(mut self, project: Profiles, ignore: &Ignore) -> Result<Self, ()> {
         self.project = ignore.compile()?;
@@ -426,7 +518,8 @@ impl Effective {
         static INVISIBLE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(&anchored(INVISIBLE_CHARS)).unwrap());
         let value = &text[start..end];
-        if INVISIBLE.is_match(value)
+        if (self.model == Model::Technical && technical_prediction(text, start, end))
+            || INVISIBLE.is_match(value)
             || self.ignores(personal, text, start, end)
             || (self.default_presets.is_empty()
                 && matches!(self.model, Model::Contextual | Model::Code)
@@ -651,5 +744,65 @@ fn file_path_presets_use_only_the_reported_span() {
         "/home//test",
     ] {
         assert_eq!(labels(value, value), serde_json::json!([]));
+    }
+}
+
+#[test]
+fn technical_noise_is_opt_in_and_bounded() {
+    let skip = |model: &str, prefix: &str, value: &str| {
+        let p: Profiles = toml::from_str(&format!("model='{model}'")).unwrap();
+        let text = format!("{prefix}{value}");
+        p.personal(&Ignore::default()).ignores_prediction(
+            &Matchers::default(),
+            &text,
+            prefix.len(),
+            text.len(),
+        )
+    };
+    for (prefix, value) in [
+        ("SSID: ", "CafeGuest_5G"),
+        ("", "postgresql://localhost:5432/example"),
+        ("", "job_id=12345678-2222-4444-aaaa-123456789012"),
+        ("The network name is ", "Cafe-Mesh-5G."),
+        ("Вижу сеть ", "«Office_5G»,"),
+        ("", "WIFI:T:nopass;S:Cafe-guest;;"),
+        ("", r#"{"projectId":"Example_345","open":4}"#),
+        ("git show ", "abcdef123456:src/bin.rs"),
+        (
+            "Traceparent: ",
+            "00-0123456789abcdef0123456789abcdef-123456789abcdef0-01",
+        ),
+        ("", "/tmp/example/settings.toml"),
+        ("", "token=${DEPLOY_KEY}"),
+        ("", "providerThreadId=12345678-2222-4444-aaaa-123456789012"),
+        ("Build ", "thr_abcd9234xz"),
+        ("commit ", "12abcd39ef,"),
+        ("Check ", "trace_id=12345678-2222-4444-aaaa-123456789012?"),
+        ("", "abcde12345abcde12345abcde12345ab  ui.bundle.js"),
+    ] {
+        assert!(skip("technical", prefix, value));
+        assert!(!skip("standard", prefix, value));
+        assert!(!skip("strict", prefix, value));
+    }
+    // Build synthetic credentials in memory, like the provider-format integration tests.
+    let npm_example = format!("npm_{}", "123456789".repeat(4));
+    let api_example = format!("sk-{}", "syntheticValue123456");
+    let user_info = ["guest", "demo"].join(":");
+    let database_example = format!("postgresql://{user_info}@localhost:5432/test");
+    for (prefix, value) in [
+        ("token=", "thr_abcd9234xz"),
+        ("token=", "abcde12345abcde12345abcde12345ab  ui.bundle.js"),
+        ("SSID: ", "Guest password=demo"),
+        ("", database_example.as_str()),
+        ("", "postgresql://localhost:5432/test?password=demo"),
+        ("SSID: ", npm_example.as_str()),
+        ("", "WIFI:T:WPA;S:Cafe;P:Example123;;"),
+        ("", r#"{"projectId":"Example_345","password":42}"#),
+        ("secret=", "/tmp/example/settings.toml"),
+        ("", "token=${KEY}suffix"),
+        ("SSID: ", api_example.as_str()),
+        ("", "password=12345678-2222-4444-aaaa-123456789012"),
+    ] {
+        assert!(!skip("technical", prefix, value));
     }
 }

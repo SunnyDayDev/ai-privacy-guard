@@ -19,4 +19,5 @@ jobs:
         env:
           OPENSPEC_TELEMETRY: "0"
       - run: npm test
-      - run: docker compose -f engine/compose.yaml config --quiet
+      - run: docker compose -f engine/compose.yaml --profile kordon config --quiet
+      - run: docker compose -f examples/local-model/compose.yaml config --quiet

@@ -3,15 +3,34 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p model
 cd model
-revision=7ffa9a043d54d1be65afb281eddf0ffbe629385b
 fetch() {
     name=${1##*/}
     if ! echo "$2  $name" | shasum -a 256 -c - >/dev/null 2>&1; then
-        curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$name.part" "https://huggingface.co/openai/privacy-filter/resolve/$revision/$1"
+        curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 -o "$name.part" "https://huggingface.co/$repo/resolve/$revision/$1"
         echo "$2  $name.part" | shasum -a 256 -c -
         mv "$name.part" "$name"
     fi
 }
-fetch onnx/model_quantized.onnx a325fb5341567a73c94e91ec5e49060d38d9b16111f518ad34773039a0c9c098
-fetch tokenizer.json 0614fe83cadab421296e664e1f48f4261fa8fef6e03e63bb75c20f38e37d07d3
-fetch onnx/model_quantized.onnx_data 50f4c8c7f3c27fbc1fe16d4f74f6f7c3b74ba8f18a262e8b6911854c64c33a6d
+case "${1-openai}" in
+kordon)
+    mkdir -p kordon
+    cd kordon
+    repo=perplexity-ai/pplx-embed-v2-late-0.6b
+    revision=7bba8e7cf2075dec747fa8557f41eb90e70361ed
+    fetch config.json c8f7eb8533d309e19fd62390779432c57c9f47dc3dc0e262bc2fadf46513210f
+    fetch tokenizer.json a171436d73b1d30b9ba99ff6b7f15efcf45cf428b6ff908842286a8057030b1c
+    fetch model.safetensors 107eaae48d026ea20458b30dd755a0f1475b34fcf5a1895123ad67a2385b9d6b
+    repo=wolframko/Kordon-Probe-12M
+    revision=4a5df94af3119bc3e55c25f60aa2d6433323d9bb
+    fetch best.pt 3d0c0e0686a3081cf292ffc2709f757f9217ce52ac0a5c8023af49aeeaa90ab9
+    fetch viterbi_calibration.json deb1ba123a067b08c2fda09ad3e206960b4bf2508e95da0439903843e30f558b
+    ;;
+openai)
+    repo=openai/privacy-filter
+    revision=7ffa9a043d54d1be65afb281eddf0ffbe629385b
+    fetch onnx/model_quantized.onnx a325fb5341567a73c94e91ec5e49060d38d9b16111f518ad34773039a0c9c098
+    fetch tokenizer.json 0614fe83cadab421296e664e1f48f4261fa8fef6e03e63bb75c20f38e37d07d3
+    fetch onnx/model_quantized.onnx_data 50f4c8c7f3c27fbc1fe16d4f74f6f7c3b74ba8f18a262e8b6911854c64c33a6d
+    ;;
+*) exit 1 ;;
+esac

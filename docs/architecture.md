@@ -26,13 +26,25 @@ A process with the user's filesystem rights can change local policies.
 Offline detection is best effort. It cannot revoke credentials, see an
 entire hosted context or guarantee that another tool did not store input.
 
-The optional daemon is a transport adapter. Rust owns CLI lifecycle and
-worker selection. The trusted Python client owns one long-lived
-`docker exec` stream to a pinned container ID. Each batch still uses the
-existing in-container Unix socket. The adapter checks the local Docker
-endpoint, network mode and log driver on each connection. This trades
-per-request inspection for revalidation on reconnect. A change to a live
-container's environment may go unnoticed until then.
+The CLI selects either a trusted local program or a container from
+personal configuration. Both speak [Worker API v1](worker.md#worker-api-v1).
+An explicit program runs once per request with the user's permissions.
+For containers the local client consumes the container name and pins
+the inspected ID after checking the Docker endpoint, network mode and
+log driver. The daemon keeps one `docker exec` stream open. It validates
+the next target when the worker container changes or the stream reconnects.
+Updates to a running container may go unnoticed until reconnection.
+
+The host passes the other settings as typed options. The reference worker
+consumes the model name and forwards remaining options to a
+[ModelAdapter](../engine/adapters.py). It can call an in-process Python
+implementation or a versioned Unix socket service. Each model service
+owns one model. Only its socket volume is shared read-only with the worker.
+The model has no access to the Docker daemon. Changing a model does not
+replace the worker stream. Each adapter owns its decoding settings.
+Model API and Worker API ranges use UTF-8 bytes. The internal adapter
+uses character indices. The worker validates spans and applies shared
+rules and masking. The CLI validates the final response before policy.
 
 Clients use a user-owned socket in `~/.config/ai-privacy-guard/run` with
 no group or other access. A file lock serializes startup. Control requests

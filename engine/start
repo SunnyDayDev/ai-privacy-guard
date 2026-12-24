@@ -6,5 +6,10 @@ case "$(docker context inspect --format '{{.Endpoints.docker.Host}}')" in
     unix:///*) ;;
     *) echo "Local Docker socket required" >&2; exit 1 ;;
 esac
-./fetch-model
-docker compose up -d --build --wait --wait-timeout 90
+case "${1-openai}" in
+    openai) service=openai ;;
+    kordon) service=kordon ;;
+    *) echo "Usage: engine/start [openai|kordon]" >&2; exit 1 ;;
+esac
+./fetch-model "${1-openai}"
+docker compose up -d --build --wait --wait-timeout 90 filter "$service"

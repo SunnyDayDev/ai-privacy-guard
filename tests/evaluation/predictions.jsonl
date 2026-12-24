@@ -1,0 +1,4 @@
+{"id":"a","status":"complete","findings":[{"start":5,"end":9}]}
+{"id":"b","status":"complete","findings":[{"start":5,"end":9}]}
+{"id":"c","status":"complete","findings":[]}
+{"id":"d","status":"complete","findings":[{"start":0,"end":6}]}

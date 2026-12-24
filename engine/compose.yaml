@@ -1,29 +1,67 @@
 name: ai-privacy-guard
+x-isolated: &isolated
+  network_mode: none
+  user: "65534:65534"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  ulimits:
+    core: 0
+  cpus: 3
+  mem_limit: 2g
+  memswap_limit: 2g
+  pids_limit: 64
+  logging: {driver: none}
+  tmpfs:
+    - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+  restart: unless-stopped
+
 services:
   filter:
+    <<: *isolated
     container_name: ai-privacy-guard-filter
-    image: ai-privacy-guard:local
+    image: ${APG_IMAGE_PREFIX:-ai-privacy-guard}-worker:${APG_IMAGE_TAG:-local}
     build: .
-    command: ["python", "worker.py"]
-    network_mode: none
-    user: "65534:65534"
-    read_only: true
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    ulimits:
-      core: 0
-    cpus: 3
-    mem_limit: 2g
-    memswap_limit: 2g
-    pids_limit: 64
-    logging: {driver: none}
-    tmpfs:
-      - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+    mem_limit: 256m
+    memswap_limit: 256m
     volumes:
-      - ./model:/model:ro
-    restart: unless-stopped
-    healthcheck:
+      - openai-socket:/models/privacy-guard-openai:ro
+      - kordon-socket:/models/privacy-guard-kordon:ro
+    healthcheck: &health
       test: ["CMD", "python", "bridge.py", "ping"]
       start_period: 30s
       interval: 30s
       timeout: 5s
+  openai:
+    <<: *isolated
+    container_name: privacy-guard-openai
+    image: ${APG_IMAGE_PREFIX:-ai-privacy-guard}-openai:${APG_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile.openai
+    volumes:
+      - openai-socket:/models/privacy-guard-openai
+      - ./model/model_quantized.onnx:/model/model_quantized.onnx:ro
+      - ./model/model_quantized.onnx_data:/model/model_quantized.onnx_data:ro
+      - ./model/tokenizer.json:/model/tokenizer.json:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "bridge.py", "ping", "/models/privacy-guard-openai/model.sock"]
+  kordon:
+    <<: *isolated
+    profiles: [kordon]
+    container_name: privacy-guard-kordon
+    image: ${APG_IMAGE_PREFIX:-ai-privacy-guard}-kordon:${APG_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: Dockerfile.kordon
+    volumes:
+      - kordon-socket:/models/privacy-guard-kordon
+      - ./model/kordon:/model:ro
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "bridge.py", "ping", "/models/privacy-guard-kordon/model.sock"]
+
+volumes:
+  openai-socket:
+  kordon-socket:

@@ -1,0 +1,52 @@
+name: privacy-guard-adapter-example
+x-service: &service
+  build:
+    context: ../../engine
+    dockerfile_inline: |
+      FROM python:3.13-slim-bookworm
+      ENV PYTHONDONTWRITEBYTECODE=1
+      WORKDIR /app
+      COPY --chmod=444 *.py policy.json ./
+      COPY --chmod=555 bridge.py /usr/local/bin/privacy-worker
+      RUN mkdir -p /models/local-demo && chown 65534:65534 /models/local-demo
+      USER 65534:65534
+  network_mode: none
+  user: "65534:65534"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  ulimits:
+    core: 0
+  cpus: 1
+  mem_limit: 256m
+  memswap_limit: 256m
+  pids_limit: 32
+  logging: {driver: none}
+  tmpfs:
+    - /tmp:size=8m,mode=1777,noexec,nosuid,nodev
+
+services:
+  worker:
+    <<: *service
+    container_name: privacy-guard-demo-worker
+    command: ["python", "worker.py"]
+    volumes:
+      - demo-socket:/models/local-demo:ro
+    healthcheck: &health
+      test: ["CMD", "python", "bridge.py", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 5
+  demo:
+    <<: *service
+    container_name: local-demo
+    command: ["python", "adapter.py", "--serve"]
+    volumes:
+      - ./adapter.py:/app/adapter.py:ro
+      - demo-socket:/models/local-demo
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "bridge.py", "ping", "/models/local-demo/model.sock"]
+
+volumes:
+  demo-socket:
