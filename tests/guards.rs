@@ -906,6 +906,17 @@ fn file_path_modes_ignore_only_the_matching_finding() {
         assert_eq!(scan("token=/private/tmp/two\n"), Some(0));
         assert_eq!(scan("token='ref=/Users/demo/.cache/references;'"), Some(0));
         assert_eq!(
+            scan("token='-f /private/tmp/demo.Ab12Cd34/archive.tgz'"),
+            Some(0)
+        );
+        assert_eq!(scan("token='-x /tmp/demo'"), Some(0));
+        assert_eq!(scan("token='--full=/tmp/demo'"), Some(0));
+        assert_eq!(scan("token='--full /tmp/demo SyntheticCanary'"), Some(1));
+        assert_eq!(
+            scan("token='--full=/tmp/demo' password=SyntheticCanary"),
+            Some(1)
+        );
+        assert_eq!(
             scan("token='ref=/Users/demo/.cache/references; SyntheticCanary'"),
             Some(1)
         );
@@ -915,6 +926,7 @@ fn file_path_modes_ignore_only_the_matching_finding() {
             Some(1)
         };
         assert_eq!(scan("token='/private/tmp/two path/some'"), extended);
+        assert_eq!(scan("token='--full ./src/main.rs'"), extended);
         assert_eq!(scan(r"token=C:\Users\demo\file.txt"), extended);
         assert_eq!(scan("token=./src/main.rs"), extended);
         assert_eq!(

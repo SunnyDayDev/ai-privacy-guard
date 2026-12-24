@@ -365,9 +365,18 @@ Both path presets use only the value reported by the detector. A path
 flagged after a checksum gets the same labels and ignore behavior as a
 standalone path. The finding may include a shell assignment such as
 `ref=/Users/demo/.cache/references;`. The variable name must be an ASCII
-identifier up to 64 characters. A single trailing `;` is optional, including
-on a bare path. Quote paths with spaces in assignments. Extra commands in
-the finding prevent a match. A separate credential finding still counts.
+identifier up to 64 characters.
+
+Both presets also recognize one option with a path, such as `-x /tmp/demo`,
+`-C=/tmp/demo`, `--full /tmp/demo` or `--output-file=/tmp/demo`. Separate
+the option and path with `=`, spaces or tabs. Short options take one ASCII
+letter. Long names start with an ASCII letter and allow up to 63 more ASCII
+letters, digits, underscores or hyphens. The guard checks the syntax only.
+It cannot tell whether an option expects a file or a credential.
+
+Quote paths with spaces in assignments and option arguments. A single
+trailing `;` is optional, including on a bare path. Extra arguments or
+commands prevent a match. A separate credential finding still counts.
 If a detector stops at the first space, the prefix alone may qualify as a path.
 Any sensitive text outside that finding needs its own detection.
 

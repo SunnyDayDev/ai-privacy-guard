@@ -192,6 +192,16 @@ The CLI MUST combine personal defaults with explicitly trusted project settings.
 - **AND** invalid variable names, additional assignments, commands and trailing credentials in the finding prevent a match
 - **AND** the reported range stays unchanged and other presets still see the original value
 
+#### Scenario: Recognize one file argument
+
+- **WHEN** a finding consists of one short or long option and a single supported path, as in `-x /tmp/demo` or `--full=/tmp/demo`
+- **THEN** the same path labels and opt-in exceptions apply as for the path alone
+- **AND** a short name is one ASCII letter and a long name starts with an ASCII letter followed by up to 63 ASCII letters, digits, underscores or hyphens
+- **AND** either form requires an equals sign or one or more spaces or tabs before the path
+- **AND** spaces inside the path require matching quotes around the path argument
+- **AND** another argument, assignment, command or trailing credential in the finding prevents a match
+- **AND** the original finding range and independent credential detections are preserved
+
 #### Scenario: Recognize directories with spaces and explicit path roots
 
 - **WHEN** a finding covers a supported Unix path, a Windows drive path or an explicit current-directory path beginning with `./` or `.\`
