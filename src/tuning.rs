@@ -68,8 +68,13 @@ fn anchored(pattern: &str) -> String {
 
 fn file_path_presets(value: &str) -> &'static [Preset] {
     use Preset::{FullFilePath, SimpleFilePath};
-    static VARIABLE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]{0,63}\z").unwrap());
+    static SHELL_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\A(?:[A-Za-z_][A-Za-z0-9_]{0,63}=",
+            r"|(?:-[A-Za-z]|--[A-Za-z][A-Za-z0-9_-]{0,63})(?:=|[ \t]+))",
+        ))
+        .unwrap()
+    });
     const ROOTS: &[&str] = &[
         "/private/tmp/",
         "/private/var/folders/",
@@ -81,17 +86,17 @@ fn file_path_presets(value: &str) -> &'static [Preset] {
         "/opt/",
         "~/",
     ];
-    // A worker can include the shell assignment in its span. Only strip
-    // syntax at the edges, leaving the full path grammar to check the rest.
+    // Strip at most one assignment or file flag. Validate the entire remainder.
     let value = value.strip_suffix(';').unwrap_or(value);
-    let value = match value.split_once('=') {
-        None => value,
-        Some((name, path)) if VARIABLE.is_match(name) => match path.as_bytes() {
+    let value = if let Some(prefix) = SHELL_PREFIX.find(value) {
+        let path = &value[prefix.end()..];
+        match path.as_bytes() {
             [q @ (b'\'' | b'"'), .., end] if q == end => &path[1..path.len() - 1],
             _ if !path.contains(' ') => path,
             _ => return &[],
-        },
-        _ => return &[],
+        }
+    } else {
+        value
     };
     let (separator, simple) = match value.as_bytes() {
         [b'.', sep @ (b'/' | b'\\'), _, ..] => (*sep as char, false),
@@ -539,6 +544,54 @@ fn shell_path_assignments_match_as_a_whole() {
         labels(&format!("ref={};", "a".repeat(40))),
         serde_json::json!([])
     );
+}
+
+#[test]
+fn file_flag_requires_one_path_argument() {
+    let labels =
+        |value: &str| serde_json::to_value(matching_presets(value, 0, value.len())).unwrap();
+    let both = serde_json::json!(["simple_file_path", "full_file_path"]);
+    for value in [
+        "-f /private/tmp/demo.Ab12Cd34/archive.tgz",
+        "-x /tmp/demo",
+        "-C=/tmp/demo",
+        "-F\t  '/tmp/demo';",
+        "--full /tmp/demo",
+        "--full=/tmp/demo",
+        "--output-file_2='/tmp/demo'",
+    ] {
+        assert_eq!(labels(value), both);
+    }
+    for value in [r#"-f "./two words/demo""#, r#"--full="C:\My Files\demo""#] {
+        assert_eq!(labels(value), serde_json::json!(["full_file_path"]));
+    }
+    assert_eq!(labels(&format!("--{}=/tmp/demo", "a".repeat(64))), both);
+    assert_eq!(
+        labels(&format!("--{}=/tmp/demo", "a".repeat(65))),
+        serde_json::json!([])
+    );
+    for value in [
+        "-f/tmp/demo",
+        "-xf /tmp/demo",
+        "-- /tmp/demo",
+        "---full /tmp/demo",
+        "--full/tmp/demo",
+        "--full==/tmp/demo",
+        "--full ref=/tmp/demo",
+        "--full=/tmp/demo -x /tmp/other",
+        "--full=/tmp/demo SyntheticCanary",
+        "-x --full=/tmp/demo",
+        "-f\n/tmp/demo",
+        "-f ref=/tmp/demo",
+        "-f /tmp/demo extra/file",
+        "-f /tmp/demo SyntheticCanary",
+        "-f /tmp/demo; echo",
+        "-f '/tmp/demo\"",
+        "-f /tmp/../demo",
+        "-f /tmp/demo?key=example",
+    ] {
+        assert_eq!(labels(value), serde_json::json!([]));
+    }
 }
 
 #[test]
