@@ -15,6 +15,8 @@ pub struct Finding {
     pub start: usize,
     pub end: usize,
     pub decision: Decision,
+    #[serde(skip)]
+    pub model_prediction: bool,
 }
 impl Finding {
     // Only the built-in assignment rule includes a pair of enclosing quotes.
@@ -94,6 +96,7 @@ pub fn inspect(text: &str) -> Result<Vec<Finding>, ()> {
                 start: m.start(),
                 end: m.end(),
                 decision: *decision,
+                model_prediction: false,
             });
             if hits.len() > 4096 {
                 return Err(());

@@ -97,6 +97,7 @@ pub(crate) fn invoke(
         return Err(());
     }
     let mut child = Command::new(path)
+        .env_remove("APG_BB_CONTEXT")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -257,6 +258,7 @@ fn worker_findings(
             category,
             start: h.start,
             end: h.end,
+            model_prediction: h.source == "model",
             decision: if git && h.source == "model" && scanner.effective.model == Model::Strict {
                 Decision::Block
             } else {
@@ -307,6 +309,10 @@ impl Scanner {
         self.gitleaks_rules = selection.gitleaks_rules.clone();
         self.effective = selection.profiles.clone();
         Ok(())
+    }
+
+    pub fn strict_model(&self) -> bool {
+        self.effective.model == Model::Strict
     }
 
     pub fn autostart(&self) -> bool {
@@ -432,6 +438,7 @@ impl Scanner {
         {
             hits.push(Finding {
                 category: "gitleaks",
+                model_prediction: false,
                 start: 0,
                 end: text.len(),
                 decision: Decision::Block,

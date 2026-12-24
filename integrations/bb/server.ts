@@ -1,3 +1,4 @@
+import { dispatchScope, auditScope, origin } from "./exceptions.ts";
 import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -7,8 +8,9 @@ import {
   type Report,
   type Issue,
   type Counts,
+  type Submission,
 } from "./contract.ts";
-import { inspectText, rejection } from "./guard.ts";
+import { inspectText, rejection, type Finding } from "./guard.ts";
 import {
   eventView,
   locate,
@@ -151,70 +153,102 @@ export default function plugin(bb: BbPluginApi) {
     return env.path;
   }
 
-  bb.experimental_hooks.on(
-    "message.dispatch",
-    async ({
+  // These attempts may have no event at all. Never persist them as exposures.
+  let recent: (Submission & { project: string })[] = [];
+  function prune() {
+    const since = Date.now() - 15 * 60_000;
+    recent = recent.filter((entry) => entry.at > since);
+  }
+  const sweep = setInterval(prune, 60_000);
+  bb.experimental_hooks.on("message.dispatch", async (ctx) => {
+    const {
       input,
       thread,
       initiator,
       experimental_submission: stamp,
       queuedMessages,
-    }) => {
-      const config = await settings.get();
-      const text = input.text;
-      if (!config.enabled || !text.length) return { action: "proceed" };
-      try {
-        const references = new Set<string>();
-        for (const block of input.blocks)
-          if (block.type === "text")
-            for (const mention of block.mentions ?? [])
-              collectReference(references, mention.resource);
-        const decision = await inspectText(
-          text,
-          config.dispatchMode,
-          config.dispatchFallback,
-          config.keepStrong,
-          true,
-          await localProject(thread.environmentId),
-          undefined,
-          references,
-        );
-        if (decision.fallback !== fallbackThreads.has(thread.id)) {
-          if (decision.fallback) fallbackThreads.add(thread.id);
-          else fallbackThreads.delete(thread.id);
-          bb.realtime.publish("reports", { id: thread.id });
-        }
-        const userOverride =
-          initiator === "user" &&
-          !queuedMessages.length &&
-          stamp?.pluginId === "ai-privacy-guard" &&
-          stamp.data === "not-secret-once";
-        if (userOverride) {
-          const [latest] = await bb.sdk.threads.events.list({
-            threadId: thread.id,
-            order: "desc",
-            limit: 1,
-          });
-          receipts.remember(thread.id, latest?.seq ?? 0, text);
-        } else if (decision.hits.length)
-          return rejection(text, decision.hits[0], decision.fallback);
-        return { action: "proceed" };
-      } catch {
-        return {
-          action: "reject",
-          message:
-            "Privacy Guard could not complete inspection. Check the local detectors or message size.",
-        };
+    } = ctx;
+    const config = await settings.get();
+    const text = input.text;
+    if (!config.enabled || !text.length) return { action: "proceed" };
+    const source = origin(ctx);
+    const scope = dispatchScope(ctx);
+    function note(outcome: Submission["outcome"], hit?: Finding) {
+      if (!source) return;
+      prune();
+      recent.unshift({
+        ...source,
+        at: Date.now(),
+        ...(scope && { operation: scope.operation }),
+        outcome,
+        ...(hit && {
+          kind: hit.category,
+          ...(hit.presets && { presets: hit.presets }),
+          line: Buffer.from(text).subarray(0, hit.start).toString().split("\n")
+            .length,
+        }),
+      });
+      recent.length = Math.min(64, recent.length);
+      bb.realtime.publish("submissions", {});
+    }
+    try {
+      const references = new Set<string>();
+      for (const block of input.blocks)
+        if (block.type === "text")
+          for (const mention of block.mentions ?? [])
+            collectReference(references, mention.resource);
+      const decision = await inspectText(
+        text,
+        config.dispatchMode,
+        config.dispatchFallback,
+        config.keepStrong,
+        true,
+        await localProject(thread.environmentId),
+        undefined,
+        references,
+        scope,
+      );
+      if (decision.invalid) note("invalid");
+      if (decision.fallback !== fallbackThreads.has(thread.id)) {
+        if (decision.fallback) fallbackThreads.add(thread.id);
+        else fallbackThreads.delete(thread.id);
+        bb.realtime.publish("reports", { id: thread.id });
       }
-    },
-  );
+      const userOverride =
+        initiator === "user" &&
+        !queuedMessages.length &&
+        stamp?.pluginId === "ai-privacy-guard" &&
+        stamp.data === "not-secret-once";
+      if (userOverride) {
+        const [latest] = await bb.sdk.threads.events.list({
+          threadId: thread.id,
+          order: "desc",
+          limit: 1,
+        });
+        receipts.remember(thread.id, latest?.seq ?? 0, text);
+      } else if (decision.hits.length) {
+        note("blocked", decision.hits[0]);
+        return rejection(text, decision.hits[0], decision.fallback);
+      } else if (decision.excepted) note("excepted");
+      return { action: "proceed" };
+    } catch {
+      note("incomplete");
+      return {
+        action: "reject",
+        message:
+          "Privacy Guard could not complete inspection. Check the local detectors or message size.",
+      };
+    }
+  });
 
   let disposed = false;
   const active = new Set<string>(),
     pending = new Set<string>(),
     rescans = new Set<string>();
   bb.onDispose(() => {
+    clearInterval(sweep);
     disposed = true;
+    recent = [];
     pending.clear();
     rescans.clear();
   });
@@ -240,6 +274,7 @@ export default function plugin(bb: BbPluginApi) {
           types: [
             "item/completed",
             "client/turn/start",
+            "client/turn/requested",
             "provider/error",
             "system/error",
             "turn/diff/updated",
@@ -247,16 +282,21 @@ export default function plugin(bb: BbPluginApi) {
           afterSeq: report.cursor,
           limit: 50,
         });
-        const project = events.length
-          ? await localProject(
-              (await bb.sdk.threads.get({ threadId: id })).environmentId,
-            )
+        const current = events.length
+          ? await bb.sdk.threads.get({ threadId: id })
+          : undefined;
+        const project = current
+          ? await localProject(current.environmentId)
           : undefined;
         for (const row of events) {
           if (disposed) return false;
           try {
             const view = eventView(row);
             if (view.text.length) {
+              const scope =
+                row.type === "client/turn/requested" && current
+                  ? auditScope(current.projectId, row.data, view.text)
+                  : undefined;
               const decision = await inspectText(
                 view.text,
                 config.auditMode,
@@ -266,7 +306,10 @@ export default function plugin(bb: BbPluginApi) {
                 project,
                 view.messages,
                 view.references,
+                scope,
               );
+              if (decision.invalid) report.invalidExceptions = true;
+              else if (scope) delete report.invalidExceptions;
               if (decision.fallback)
                 report.fallbacks = (report.fallbacks ?? 0) + 1;
               const approved = receipts.match(id, row.seq, row.type, view);
@@ -336,6 +379,24 @@ export default function plugin(bb: BbPluginApi) {
     return { path: env.path, hostId: env.hostId };
   }
   bb.rpc.register(rpc, {
+    async submissions({ id }) {
+      const thread = await bb.sdk.threads.get({ threadId: id });
+      const project = thread.projectId;
+      if (
+        thread.id !== id ||
+        !(await bb.sdk.projects.list({ includePersonal: true })).some(
+          (p) => p.id === project,
+        )
+      )
+        throw new Error("Project unavailable");
+      prune();
+      return {
+        project,
+        entries: recent
+          .filter((e) => e.project === project)
+          .map(({ project: _, ...entry }) => entry),
+      };
+    },
     async gitInbox({ id, details }) {
       const { path, hostId } = await gitEnvironment(id);
       const opts = { hostId, signal: AbortSignal.timeout(6000) };

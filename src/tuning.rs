@@ -62,7 +62,7 @@ impl Preset {
     }
 }
 
-fn anchored(pattern: &str) -> String {
+pub(crate) fn anchored(pattern: &str) -> String {
     format!(r"\A(?:{pattern})\z")
 }
 
@@ -182,7 +182,7 @@ pub struct Matchers {
 }
 
 impl Matchers {
-    fn matches(&self, text: &str, start: usize, end: usize) -> bool {
+    pub(crate) fn matches(&self, text: &str, start: usize, end: usize) -> bool {
         let value = &text[start..end];
         if self.values.is_match(value)
             || self
