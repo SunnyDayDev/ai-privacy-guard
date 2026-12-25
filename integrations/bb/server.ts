@@ -1,5 +1,5 @@
 import { usagePrompt } from "./explain.ts";
-import { createFindingHistory, findingId } from "./history.ts";
+import { createFindingStore, findingId } from "./history.ts";
 import { registerExplanationTools } from "./explain-server.ts";
 import { dispatchScope, auditScope, origin } from "./exceptions.ts";
 import { isAbsolute } from "node:path";
@@ -23,7 +23,6 @@ import {
   findingProvider,
   matchesFindingReference,
   parseFindingReference,
-  reportLimit,
   privacyPlugin,
 } from "./exposure.ts";
 
@@ -38,6 +37,10 @@ import {
 type StoredReport = Omit<Report, "issues"> & {
   issues: (Omit<Issue, "group" | "generation"> & { tag?: string })[];
 };
+
+function emptyReport(incomplete: boolean): StoredReport {
+  return { cursor: 0, issues: [], incomplete, legacyTruncated: false };
+}
 
 function choice(
   label: string,
@@ -77,20 +80,20 @@ export default function plugin(bb: BbPluginApi) {
     },
   });
   const host = bb.hosts.experimental_client({ contract: hostContract });
-  const kv = bb.storage.kv;
   const groupMatches = createGrouper();
-  const read = async (id: string): Promise<StoredReport> =>
-    (await kv.get<StoredReport>("thread:" + id)) ?? {
-      cursor: 0,
-      issues: [],
-      incomplete: false,
-    };
-  let archive: ReturnType<typeof createFindingHistory> | undefined;
-  const history = () => (archive ??= createFindingHistory(bb.storage));
+  let database: ReturnType<typeof createFindingStore> | undefined;
+  const store = () => (database ??= createFindingStore(bb.storage));
+  async function read(id: string): Promise<StoredReport> {
+    const report = await store().get<StoredReport>(`thread:${id}`);
+    if (!report) return emptyReport(false);
+    // Only older reports could have lost neighbors from their first event.
+    report.legacyTruncated ??= report.issues.length === 200;
+    return report;
+  }
   async function occurrence(source: string, uuid: string) {
     const report = await reportFor(source);
     return (
-      report.issues.find((i) => i.uuid === uuid) ?? history().byId(source, uuid)
+      report.issues.find((i) => i.uuid === uuid) ?? store().byId(source, uuid)
     );
   }
   async function mentionFinding({ reference }: { reference: string }) {
@@ -101,7 +104,7 @@ export default function plugin(bb: BbPluginApi) {
     // rescan that happens to start at the same byte.
     const issue = uuid
       ? await occurrence(source, uuid)
-      : (history().legacy(source, reference) ??
+      : (store().legacy(source, reference) ??
         (await reportFor(source)).issues.find((i) =>
           matchesFindingReference(source, i, reference),
         ));
@@ -128,8 +131,9 @@ export default function plugin(bb: BbPluginApi) {
   const fallbackThreads = new Set<string>();
   async function decisions(id: string) {
     const rows =
-      (await kv.get<(string | [string, ReviewDecision])[]>("hidden:" + id)) ??
-      [];
+      (await store().get<(string | [string, ReviewDecision])[]>(
+        `hidden:${id}`,
+      )) ?? [];
     const result = new Map<string, ReviewDecision>();
     // Older reports stored only locations. User messages may be send-once
     // receipts, so they cannot safely seed repeat dismissals.
@@ -164,8 +168,7 @@ export default function plugin(bb: BbPluginApi) {
   ) {
     const op = writes.then(async () => {
       const entries = await decisions(id);
-      if (update(entries))
-        await kv.set("hidden:" + id, [...entries].slice(-1000));
+      if (update(entries)) await store().set(`hidden:${id}`, [...entries]);
     });
     writes = op.catch(() => {});
     return op;
@@ -197,7 +200,8 @@ export default function plugin(bb: BbPluginApi) {
   async function mark(id: string, keys: string[], hide: boolean) {
     const report = await read(id);
     const available = new Set(report.issues.map(issueKey));
-    if (!keys.every((k) => available.has(k))) throw new Error("Report changed");
+    if (keys.length > available.size || !keys.every((k) => available.has(k)))
+      throw new Error("Report changed");
     await updateDecisions(id, (entries) => {
       for (const key of keys) {
         entries.delete(key);
@@ -368,9 +372,9 @@ export default function plugin(bb: BbPluginApi) {
         if (cancelled()) return false;
         pending.delete(id);
         if (rescans.delete(id) || restart) {
-          if (report.issues.length) history().remember(id, report.issues);
+          if (report.issues.length) store().remember(id, report.issues);
           restart = false;
-          report = { cursor: 0, issues: [], incomplete: true };
+          report = emptyReport(true);
           reset = true;
         }
         const config = await settings.get();
@@ -447,18 +451,19 @@ export default function plugin(bb: BbPluginApi) {
         }
         if (cancelled()) return false;
         if (events.length === 50) pending.add(id);
-        const scanned = report.issues;
-        if (scanned.length > reportLimit)
-          history().remember(id, scanned.slice(0, -reportLimit));
-        report.issues = scanned.slice(-reportLimit);
-        if (events.length && scanned.length)
-          await updateDecisions(id, (entries) =>
-            applyDismissals(scanned, muted, entries),
+        if (events.length && report.issues.length)
+          await updateDecisions(
+            id,
+            (entries) =>
+              (entries.size > 0 || muted.size > 0) &&
+              applyDismissals(report.issues, muted, entries),
           );
+        // Avoid rewriting a large report for unrelated thread events.
+        if (!events.length && !reset && !report.incomplete) continue;
         report.incomplete = pending.has(id);
         if (cancelled()) return false;
-        await kv.set("thread:" + id, report);
-        if (events.length || reset) bb.realtime.publish("reports", { id });
+        await store().set(`thread:${id}`, report);
+        bb.realtime.publish("reports", { id });
       } while (pending.has(id) && !disposed);
       return true;
     } catch {
@@ -466,7 +471,7 @@ export default function plugin(bb: BbPluginApi) {
       if (cancelled()) return false;
       const previous = await read(id);
       if (!cancelled()) {
-        await kv.set("thread:" + id, { ...previous, incomplete: true });
+        await store().set(`thread:${id}`, { ...previous, incomplete: true });
         bb.realtime.publish("reports", { id });
       }
       return false;
@@ -480,10 +485,8 @@ export default function plugin(bb: BbPluginApi) {
     pending.delete(id);
     rescans.delete(id);
     fallbackThreads.delete(id);
-    history().forget(id);
     await writes;
-    await kv.delete("thread:" + id);
-    await kv.delete("hidden:" + id);
+    await store().forget(id);
   });
   bb.events.on("experimental_thread.events", async ({ thread }) => {
     const config = await settings.get();

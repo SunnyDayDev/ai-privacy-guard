@@ -24,19 +24,45 @@ export function findingId(source: string, firstKey: string) {
   ].join("-");
 }
 
-// Persist only the coordinates needed to revalidate an occurrence on reveal.
+// Archive only the coordinates needed to revalidate an occurrence on reveal.
 const metadata = z.object({
   seq: z.number().int().nonnegative(),
   kind: kinds,
   location: locationSchema,
 });
 
-export function createFindingHistory(storage: BbPluginApi["storage"]) {
+export function createFindingStore(storage: BbPluginApi["storage"]) {
   const db = storage.database();
   storage.migrate(db, [
     "CREATE TABLE finding_history (thread TEXT NOT NULL, uuid TEXT NOT NULL, reference TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(thread,uuid))",
     "CREATE INDEX finding_legacy ON finding_history(thread, reference)",
+    "CREATE TABLE large_thread_state (key TEXT PRIMARY KEY, payload TEXT NOT NULL)",
   ]);
+  // BB limits each KV value to 256 KB. Once a report or decision list
+  // outgrows KV, keep it in SQLite even if a later scan makes it smaller.
+  const load = db
+    .prepare("SELECT payload FROM large_thread_state WHERE key=?")
+    .pluck();
+  const exists = db.prepare("SELECT 1 FROM large_thread_state WHERE key=?");
+  const save = db.prepare(
+    "INSERT OR REPLACE INTO large_thread_state VALUES (?,?)",
+  );
+  const clear = db.prepare("DELETE FROM large_thread_state WHERE key=?");
+  type StateKey = `thread:${string}` | `hidden:${string}`;
+  async function get<T>(key: StateKey): Promise<T | undefined> {
+    const payload = load.get(key);
+    if (payload === undefined) return storage.kv.get<T>(key);
+    if (typeof payload !== "string") throw new Error("Invalid thread state");
+    return JSON.parse(payload);
+  }
+  async function set(key: StateKey, value: unknown) {
+    const payload = JSON.stringify(value);
+    const migrated = exists.get(key);
+    if (!migrated && Buffer.byteLength(payload) <= 250_000)
+      return storage.kv.set(key, value);
+    save.run(key, payload);
+    if (!migrated) await storage.kv.delete(key);
+  }
   const insert = db.prepare(
     "INSERT OR IGNORE INTO finding_history (thread,uuid,reference,metadata) VALUES (?,?,?,?)",
   );
@@ -80,13 +106,19 @@ export function createFindingHistory(storage: BbPluginApi["storage"]) {
     }
   }
   return {
+    get,
+    set,
     remember,
     byId: (thread: string, uuid: string) =>
       decode(thread, byId.get(thread, uuid)),
     legacy: (thread: string, ref: string) =>
       decode(thread, legacy.get(thread, ref)),
-    forget(thread: string) {
+    async forget(thread: string) {
       remove.run(thread);
+      for (const key of ["thread:" + thread, "hidden:" + thread]) {
+        await storage.kv.delete(key);
+        clear.run(key);
+      }
     },
   };
 }

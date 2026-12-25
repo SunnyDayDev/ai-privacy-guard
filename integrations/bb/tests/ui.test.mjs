@@ -511,6 +511,31 @@ test("agent proposals require an explicit choice and show only validated metadat
   assert.deepEqual(answers, [true, false]);
 });
 
+test("the review lists all groups beyond the old report limit", async (t) => {
+  const { app, renderSlot } = await setup(t);
+  const issues = Array.from({ length: 201 }, (_, group) => ({
+    seq: group + 1,
+    kind: "token",
+    group,
+    generation: 0,
+  }));
+  const slot = renderSlot(
+    app.tabs[0],
+    { threadId: "long", environment: null },
+    {
+      rpc: {
+        report: () => ({ issues, cursor: issues.length, incomplete: false }),
+      },
+    },
+  );
+  t.after(() => slot.unmount());
+  await slot.findByText("Active (201)");
+  assert.equal(slot.getAllByText(/#\d+ ↗/).length, 201);
+  assert.ok(slot.getByText("#1 ↗"));
+  assert.ok(slot.getByText("#201 ↗"));
+  assert.equal(slot.queryByText(/recent flags/), null);
+});
+
 test("the review offers a rescan across active and suppressed generations", async (t) => {
   const { app, renderSlot } = await setup(t);
   const slot = renderSlot(
@@ -720,7 +745,7 @@ test("side panel links to the event and drags only a location mention during rev
       "true",
     );
     assert.equal(live.getAllByText("Not a secret").length, 3);
-    // The rolling report drops the oldest match and renumbers both groups.
+    // A rescan removes the oldest match and renumbers both groups.
     liveIssues.shift();
     for (const issue of liveIssues) issue.group = 1 - issue.group;
     liveIssues.push({ seq: 6, kind: "token", group: 1 });

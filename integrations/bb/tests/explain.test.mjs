@@ -579,7 +579,7 @@ test("Explain scopes masked usage and agent decisions to a fresh side chat", asy
     id: "e9",
     data: {
       result: Array.from(
-        { length: 16 },
+        { length: 201 },
         (_, i) => "TOKEN=" + "testExample" + i,
       ).join("\n"),
     },
@@ -591,12 +591,14 @@ test("Explain scopes masked usage and agent decisions to a fresh side chat", asy
   ({ threadId: current, token } = await open());
   assert.equal((await sendAll()).action, "proceed");
   const batch = JSON.parse(await list()).findings;
-  assert.equal(batch.length, 18);
+  assert.equal(batch.length, 203);
   const move = cli(["mark-not-secret", ...batch.map((f) => f.id)]);
   for (let i = 0; i < 30 && !harness.pendingInteractions.length; i++)
     await new Promise((resolve) => setTimeout(resolve, 5));
   const [dialog] = harness.pendingInteractions;
-  assert.equal(dialog.payload.length, 18);
+  assert.equal(dialog.payload.length, 203);
+  const { proposals } = await import("../explain.ts");
+  assert.ok(proposals.safeParse(dialog.payload).success);
   harness.submitInteraction(dialog.id, true);
   assert.equal((await move).exitCode, 0);
   for (const chat of [current, "reviewHistorical"]) {
@@ -732,7 +734,7 @@ test("usage masking follows inspected bytes when encoding replaces an unpaired s
   assert.equal(usageExcerpt(row, issues[0], issues), "A=[MATCH] B=[SECRET]");
 });
 
-test("thread history resolves displaced and rescanned mentions without reviving reviews", async (t) => {
+test("legacy reports retain their first event until rescan and preserve mentions afterwards", async (t) => {
   const { default: plugin } = await import("../server.ts");
   const { eventView, locate, issueKey, findingMention, matchInEvent } =
     await import("../exposure.ts");
@@ -815,8 +817,9 @@ test("thread history resolves displaced and rescanned mentions without reviving 
     sequence: 201,
   });
   const live = (await report()).issues;
-  assert.equal(live.length, 200);
-  assert.ok(live.every((i) => i.seq !== 1));
+  assert.equal(live.length, 201);
+  assert.equal(live[0].uuid, first.uuid);
+  assert.equal((await report()).legacyTruncated, true);
   assert.deepEqual((await lookup(legacy.id)).location, old.location);
   assert.deepEqual((await lookup(ref.id)).location, old.location);
   assert.equal((await reply(first.uuid)).issue.seq, 1);
@@ -831,6 +834,7 @@ test("thread history resolves displaced and rescanned mentions without reviving 
   ({ bb, harness } = await harness.reload(plugin));
   reads = 0;
   assert.deepEqual((await report()).issues, []);
+  assert.ok(!(await report()).legacyTruncated);
   assert.deepEqual(await harness.callRpc("counts", { ids: [id] }), {});
   assert.equal((await reply(latest.uuid)).issue.seq, 201);
   assert.equal((await lookup(latestRef.id)).seq, 201);
@@ -1154,9 +1158,138 @@ test("ordinary mentions give only the sending user chat read-only masked usage",
   assert.equal((await dispatch()).action, "proceed");
   request.seq++;
   assert.equal(JSON.parse(await usage(ids[0])).id, ids[0]);
+  // A legacy report may have dropped a neighbor from its first event.
+  const legacy = await bb.storage.kv.get("thread:left");
+  legacy.issues.push(
+    ...Array.from({ length: 199 }, (_, i) => ({
+      seq: i + 2,
+      kind: "incomplete",
+    })),
+  );
+  legacy.cursor = 200;
+  await bb.storage.kv.set("thread:left", legacy);
+  const before = reads;
+  assert.match(await usage(ids[0]), /unavailable/);
+  assert.equal(reads, before);
+  legacy.legacyTruncated = false;
+  await bb.storage.kv.set("thread:left", legacy);
+  assert.equal(JSON.parse(await usage(ids[0])).id, ids[0]);
   await bb.storage.kv.delete("thread:left");
   assert.match(await usage(ids[0]), /unavailable/);
   assert.equal(JSON.parse(await usage(ids[1])).id, ids[1]);
   request.data.input = [{ type: "text", text: "unrelated", mentions: [] }];
   assert.match(await usage(ids[1]), /unavailable/);
+});
+
+test("large groups survive reload, masked paging, dismissal and rescan", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const { issueKey } = await import("../exposure.ts");
+  const { reviewMention, reviewMessage } = await import("../explain.ts");
+  const id = "long",
+    pluginId = "ai-privacy-guard",
+    threadId = "review";
+  const sample = "only" + "Example";
+  const row = {
+    seq: 1,
+    // Both the report and its location decisions exceed the KV size limit.
+    id: "e".repeat(220),
+    threadId: id,
+    type: "item/completed",
+    data: {
+      result: Array(1201)
+        .fill("TOKEN=" + sample)
+        .join("\n"),
+    },
+  };
+  const thread = {
+    id: threadId,
+    environmentId: null,
+    originKind: "fork",
+    visibility: "hidden",
+    sourceThreadId: id,
+    lifecycleOwnerThreadId: id,
+    originPluginId: pluginId,
+  };
+  let { bb, harness } = createFakePluginHost({
+    pluginId,
+    settings: { enabled: true },
+    sdk: {
+      threads: {
+        get: async () => ({ id, environmentId: null }),
+        fork: async () => thread,
+        events: { list: async ({ afterSeq }) => (afterSeq ? [] : [row]) },
+      },
+    },
+  });
+  plugin(bb);
+  t.after(() => harness.dispose());
+  const report = () => harness.callRpc("report", { id });
+  await harness.emitThreadEvent("experimental_thread.events", {
+    thread: { id },
+    sequence: 1,
+  });
+  assert.equal((await report()).issues.length, 1201);
+  ({ bb, harness } = await harness.reload(plugin));
+  const { issues } = await report();
+  assert.equal(issues.length, 1201);
+  assert.equal(issues[0].location.line, 1);
+  assert.equal(issues.at(-1).location.line, 1201);
+  assert.deepEqual((await harness.callRpc("counts", { ids: [id] }))[id], {
+    unique: 1,
+    repeats: 1200,
+    failures: 0,
+    incomplete: false,
+  });
+  const { token } = await harness.callRpc("startReview", {
+    id,
+    key: null,
+    suppressed: false,
+  });
+  const ref = reviewMention({ source: id, suppressed: false }, token);
+  const block = reviewMessage(ref);
+  const sent = await harness.registrations.hooks["message.dispatch"](
+    makeMessageDispatchHookContext({
+      thread,
+      initiator: "user",
+      origin: "plugin",
+      originPluginId: pluginId,
+      senderThreadId: null,
+      input: { text: block.text, blocks: [block] },
+    }),
+  );
+  assert.equal(sent.action, "proceed");
+  await harness.registrations.mentionProviders[0].resolve(ref.id);
+  const uuid = issues[0].uuid;
+  const page = await harness.callAgentTool(
+    "privacy_finding_context",
+    { id: uuid, offset: 1200 },
+    { threadId },
+  );
+  assert.equal(JSON.parse(page).occurrences[0].line, 1201);
+  assert.ok(!page.includes(sample));
+  const cli = await harness.runCli(["context", uuid, "1200"], {
+    threadId,
+    signal: new AbortController().signal,
+  });
+  assert.equal(cli.stdout.trim(), page);
+  const keys = issues.map(issueKey);
+  await harness.callRpc("suppress", { id, keys, hidden: true });
+  const large = () =>
+    bb.storage
+      .database()
+      .prepare("SELECT payload FROM large_thread_state")
+      .all();
+  assert.equal(large().length, 2);
+  assert.ok(!JSON.stringify(large()).includes(sample));
+  assert.equal(await bb.storage.kv.get("thread:" + id), undefined);
+  assert.equal(await bb.storage.kv.get("hidden:" + id), undefined);
+  await rescanAndWait(t, harness, id);
+  const rescanned = await report();
+  assert.equal(rescanned.issues.length, 1201);
+  assert.ok(rescanned.issues.every((i) => i.suppressed));
+  await harness.callRpc("suppress", { id, keys, hidden: false });
+  assert.ok((await report()).issues.every((i) => !i.suppressed));
+  await harness.emitThreadEvent("thread.deleted", { thread: { id } });
+  assert.equal((await report()).issues.length, 0);
+  assert.deepEqual(large(), []);
 });

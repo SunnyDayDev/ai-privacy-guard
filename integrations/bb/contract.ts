@@ -1,6 +1,5 @@
 import {
   findingIdSchema,
-  reportLimit,
   kinds,
   locationSchema,
   presetLabels,
@@ -93,6 +92,7 @@ const issue = z.object({
 export type Issue = z.infer<typeof issue>;
 const report = z.object({
   issues: z.array(issue),
+  legacyTruncated: z.boolean().optional(),
   fallbacks: z.number().optional(),
   dispatchFallback: z.boolean().optional(),
   invalidExceptions: z.literal(true).optional(),
@@ -168,7 +168,7 @@ export const rpc = defineRpcContract({
   suppress: {
     input: thread
       .extend({
-        keys: z.array(z.string().max(2048)).min(1).max(reportLimit),
+        keys: z.array(z.string().min(1).max(2048)).min(1),
         hidden: z.boolean(),
       })
       .strict(),
