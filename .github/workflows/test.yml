@@ -1,6 +1,10 @@
 name: Test
+# Record the base tested at the time of this run, even after the PR advances.
+run-name: >-
+  ${{ github.event_name == 'pull_request' && format('PR #{0} on {1}', github.event.number, github.event.pull_request.base.sha) || '' }}
 on: [push, pull_request]
 permissions:
+  actions: read
   contents: read
 jobs:
   guard:
@@ -8,16 +12,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Determine test scope
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/test-scope.sh >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: cargo +stable fmt --check && cargo +stable clippy --locked --all-targets -- -D warnings
-      - run: npm ci --ignore-scripts && npm --prefix integrations/bb ci --ignore-scripts
-      - run: npm run spec:check && npm --prefix integrations/bb run typecheck
+      - name: Validate OpenSpec
         env:
           OPENSPEC_TELEMETRY: "0"
-      - run: npm test
-      - run: docker compose -f engine/compose.yaml --profile kordon config --quiet
-      - run: docker compose -f examples/local-model/compose.yaml config --quiet
+        run: |
+          npm ci --ignore-scripts
+          npm run spec:check
+      - name: Check Rust and TypeScript
+        if: steps.scope.outputs.specs_only != 'true'
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          cargo +stable fmt --check
+          cargo +stable clippy --locked --all-targets -- -D warnings
+          npm --prefix integrations/bb ci --ignore-scripts
+          npm --prefix integrations/bb run typecheck
+      - name: Run application tests
+        if: steps.scope.outputs.specs_only != 'true'
+        run: npm test
+      - name: Validate Compose files
+        if: steps.scope.outputs.specs_only != 'true'
+        run: |
+          docker compose -f engine/compose.yaml --profile kordon config --quiet
+          docker compose -f examples/local-model/compose.yaml config --quiet

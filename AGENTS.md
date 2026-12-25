@@ -12,6 +12,8 @@ then implement, refactor and verify. Keep changes small and focused.
   latest `main`. Bring changes into `main` only through a GitHub pull request.
 - Run the relevant checks and describe the behavior, tests and remaining
   risks in the PR. Never push directly to `main` or bypass its protection.
+- For updates confined to `openspec/`, run `npm run spec:check` and skip
+  application tests. This includes syncing and archiving a tested change.
 - Keep pushes and releases explicit. Opening a PR does not authorize merging
   it or publishing a release.
 
