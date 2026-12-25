@@ -4,6 +4,13 @@ skillsScope: project
 context: |
   Write all artifacts in English. Follow AGENTS.md and docs/architecture.md.
   Use openspec/README.md to find affected capabilities and check active changes.
+  Specify customer-facing behavior in product logic, the CLI, plugins and adapters.
+  Exclude development processes, repository maintenance, scripts, tooling,
+  model weights, specific models and settings.
+  If a task touches unspecified product behavior, verify and capture its
+  current behavior first. Limit coverage to the affected path and directly
+  related cases. Describe intended changes separately.
+  For updates confined to openspec/, run npm run spec:check and skip application tests.
   Use Finding for an observation, Decision for the policy outcome, inspection
   for the check and exposure for sensitive content already visible.
   Keep the public CLI usable without BB. Inspect only data delivered to the

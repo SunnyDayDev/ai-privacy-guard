@@ -4,6 +4,30 @@ Start with the capabilities affected by a change. A Finding records what
 inspection detected. A Decision controls whether an operation can proceed.
 A recorded exposure can require review even after dispatch was blocked.
 
+## What belongs in a spec
+
+Cover behavior delivered to users and client applications. This includes
+product rules and Decisions, CLI inputs and outputs, plugin interactions
+and adapter behavior such as validating responses and reporting failures.
+
+Leave development processes, repository maintenance, scripts, tooling,
+model weights, specific models and settings outside behavior specs.
+Keep setup instructions and configuration details in documentation.
+For example, specify what a client sees when inspection fails. Omit the
+model choice and the steps for configuring the worker.
+
+When a task reaches behavior that has no scenario, check the current
+implementation and tests or reproduce it with synthetic input. Record the
+existing behavior before changing it. Cover only the affected path and
+adjacent cases needed to understand or protect it. Describe the intended
+change separately so reviewers can see what should stay the same.
+
+For example, when changing how a CLI handles a malformed adapter response,
+capture how the CLI distinguishes a clean response from a failed inspection.
+Other adapter operations can wait until a task touches them.
+
+## Capabilities
+
 | Capability | Behavior | Representative automated checks |
 | --- | --- | --- |
 | [Privacy gates](specs/privacy-gates/spec.md) | CLI outcomes, installation, agent hooks, BB dispatch and detector combinations | [CLI and hooks](../tests/guards.rs), [release pins](../tests/test_install.py), [BB dispatch](../integrations/bb/tests/dispatch.test.mjs) |
