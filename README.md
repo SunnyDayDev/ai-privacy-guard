@@ -986,4 +986,4 @@ Verify with `privacy-guard status`
 before removing the CLI. Stop the
 optional workers with `docker compose -f engine/compose.yaml --profile kordon down`.
 
-[Architecture](docs/architecture.md) · [Behavior](openspec/specs/privacy-gates/spec.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache 2.0](LICENSE)
+[Architecture](docs/architecture.md) · [Behavior](openspec/README.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache 2.0](LICENSE)
