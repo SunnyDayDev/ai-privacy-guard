@@ -143,6 +143,111 @@ These controls do not establish human identity. See the [security backlog](backl
 Use short decision records here for irreversible design choices. Use OpenSpec
 for externally observable changes and exercise failure cases in tests.
 
+### BB exposure review
+
+The report groups equal values within one thread and comparison generation.
+Manual dismissals carry the report cursor so earlier active locations remain
+active on replay. The adapter keeps up to 1,000 location decisions including
+individual restores and one-time submission receipts. Only comparable
+dismissals can hide later matches. No value allowlist is kept.
+
+The live report retains 200 recent flags in BB key-value storage. Before
+replacing the report on rescan or dropping older flags, the server writes
+their validated coordinates to the plugin's SQLite database. Inserts are
+idempotent by source thread and occurrence UUID. A failed write keeps the
+last saved report and marks it incomplete. History excludes values, text,
+comparison tags and decisions. It grows with distinct locations and is
+cleared along with the report and decisions on the source thread's deletion
+event. Archiving a thread leaves its links intact.
+
+New mentions include the UUID derived from the source thread, sequence,
+category, event ID and both byte offsets. Older references without a UUID
+resolve to the first archived range for their start position, falling back
+to the live report. Coordinates lost before migration require rediscovery.
+Only display and ordinary location references consult history. Counts,
+grouping, dismissals and agent tools continue to use the live report.
+
+Explain and Explain all create a hidden fork at the source tip.
+After appending BB's built-in Side Chat tab with a revision check, the
+client selects the new tab and waits up to one minute for its fork to
+become idle. It sends a single plugin-attributed mention in start mode.
+No composer draft is submitted or seeded. A failed tab update or selection
+prevents the send. A send failure is surfaced without an automatic second send.
+Only the mention is visible. The question and language guidance travel
+as agent-only context. The inherited conversation can include prior
+exposures. Remounting a composer neither reads history nor edits its draft.
+
+A random single-use suffix distinguishes review mentions from ordinary
+dragged references. In an existing fork BB dispatches the visible mention
+before resolving it. Dispatch checks the fork, sender, resource, source
+group and visible text. Edited messages and Send once cannot start a review.
+
+BB may rerun dispatch when status changes or when a queued message is
+claimed. Only an unchanged automatic mention from the same user-initiated
+plugin request can renew the 30-second approval within the review lifetime.
+A queued recheck must match a single claimed inline row in that fork.
+The first recheck binds its row ID. Each pass rechecks the original group
+snapshot and repeats inspection. The resolver receives only an item ID,
+consumes the approval once and rechecks membership before returning instructions.
+For ordinary mentions and single Explain reviews the instructions contain
+a UUID for the masked context tool. Resolving a mention reads no event
+and adds no raw match to BB's agent-only input. Older events may contain
+values, including agent-only input from previous versions.
+
+Ordinary mentions use a separate cache of up to 64 read-only grants for
+30 minutes, keyed by receiving thread and occurrence UUID. Dispatch checks
+the visible user resource, its label and range. It snapshots the live
+group and remembers the latest request or rejection sequence. Before and
+after reading source events, the tool requires exactly one new request
+with that mention and the corresponding agent-only instruction. Any
+intervening request or rejection invalidates the grant.
+Selection checks and masking are shared with Side Chat. Listing and marking
+require a distinct Side Chat review. Deleting either thread drops the grant.
+
+The All secrets mention carries the source thread and list for navigation.
+It resolves to instructions with no inspection exception. At dispatch the
+server snapshots group membership. The server retains up to 64 pending
+requests and 64 active reviews in memory for 30 minutes each. Deleting
+either thread invalidates both kinds of review, including a request in
+the middle of resolution. A group's UUIDv5 name combines the source
+thread with the first occurrence key.
+The UUID is independent of list order, suppression and comparison tags.
+A new first occurrence produces a new UUID. Every lookup checks the full
+ordered group against the snapshot, including after reviewer confirmation.
+
+The native tools and `bb privacy` commands share list, context and proposal
+handlers. They accept no source thread selector. CLI dispatch relies on the
+BB thread context supplied by the local client within the trusted BB account.
+The UUID is public metadata and conveys no authorization. Context reads up to
+five occurrences per page. It uses the same event, size, field and UTF-8
+checks as a reveal. Masking covers the entire event before cropping to
+the excerpt so overlapping matches, suppressed neighbors and unquoted
+repetitions of quoted credentials stay hidden.
+It withholds context for private key markers and potentially truncated events
+at the history cap. Unrecognized sensitive text can still occur in excerpts.
+BB and the provider may retain these excerpts.
+
+BB owns the composer and sent mention elements. The plugin attaches
+a small eye button using a portal into a shadow root so the editor's
+text and serialized mention HTML never include the revealed value.
+It checks the source location on activation and discards the control when
+the mention changes or disappears. This integration depends on BB's
+mention markup. If BB removes the control, use Privacy · Context.
+
+The assistant Markdown directive `::privacy-finding{id="UUID"}` uses the
+message's thread and one finding UUID. The renderer resolves location
+metadata over RPC and uses the same BB mention identity, icon and styles
+as the composer and sent message. All three use the same eye button
+and shadow root for temporary text. A reply links to the original occurrence
+independently of later grouping decisions. After a reload the viewer
+verifies the plugin fork and matches the occurrence UUID against the source
+thread's report or history.
+This read-only lookup cannot restore a tool session.
+A reveal click revalidates the location
+before the viewer reads the original event through its BB session. The
+viewer renders just the match and clears it on blur, hide or timeout.
+This operates within the trusted local BB account.
+
 ### BB plugin exceptions
 
 BB derives attribution for each plain message from dispatch metadata or the

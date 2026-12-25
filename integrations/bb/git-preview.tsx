@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import {
   experimental_useTabVisible,
@@ -14,6 +14,7 @@ import {
   approvalLabel,
   approvalError,
 } from "./git-inbox.ts";
+import { Eye, Listing, SnippetMask } from "./snippet.tsx";
 import { readSnippet, type Snippet } from "./git-snippet.ts";
 
 type Review = GitReviews[number];
@@ -254,16 +255,7 @@ function ReviewList({
                     wrap={wrap}
                   />
                 ) : (
-                  <div className="snippet-mask" aria-hidden="true">
-                    <code>blob {finding.blob.slice(0, 10)}</code>
-                    <div className="listing">
-                      <i />
-                      <i />
-                      <i />
-                      <i />
-                      <i />
-                    </div>
-                  </div>
+                  <SnippetMask label={"blob " + finding.blob.slice(0, 10)} />
                 )}
               </div>
             </li>
@@ -271,30 +263,6 @@ function ReviewList({
         })}
       </ol>
     </div>
-  );
-}
-
-function Eye({ state }: { state: "none" | "some" | "all" }) {
-  return (
-    <svg
-      aria-hidden="true"
-      width="17"
-      height="17"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
-      {state === "some" ? (
-        <path d="M8.5 12h7" strokeWidth="2.6" />
-      ) : (
-        <circle cx="12" cy="12" r="3" />
-      )}
-      {state === "none" && <path d="M3 3l18 18" />}
-    </svg>
   );
 }
 
@@ -317,17 +285,6 @@ function GitListing({
   const [data, setData] = useState<Snippet | null>();
   const { line, start, end } = finding;
   const box = useRef<HTMLDivElement>(null);
-  const highlight = useRef<HTMLElement>(null);
-
-  // Scroll inside the code cell only. Never move the surrounding review.
-  React.useLayoutEffect(() => {
-    const cell = box.current;
-    const mark = highlight.current;
-    if (!cell || !mark) return;
-    cell.scrollTop = mark.offsetTop - cell.clientHeight / 2;
-    cell.scrollLeft = wrap ? 0 : mark.offsetLeft - cell.clientWidth / 3;
-  }, [data, wrap]);
-
   useEffect(() => {
     let active = true;
     function load() {
@@ -382,40 +339,12 @@ function GitListing({
         Snippet unavailable. Refresh Git or check the host CLI.
       </small>
     );
-  const before = data.before.split("\n");
-  const after = data.after.split("\n");
-  const matched = data.value.split("\n");
-  const prefix = before.pop(),
-    suffix = after.shift();
   return (
     <>
       <code className="git-path" title={data.path}>
         {data.path}
       </code>
-      <div ref={box} className={wrap ? "listing" : "listing nowrap"}>
-        {before.map((s, i) => (
-          <div key={i}>
-            <span>{line - before.length + i}</span>
-            <code>{s}</code>
-          </div>
-        ))}
-        {matched.map((s, i) => (
-          <div className="hit" key={i}>
-            <span>{line + i}</span>
-            <code>
-              {i === 0 && prefix}
-              <mark ref={i === 0 ? highlight : undefined}>{s}</mark>
-              {i === matched.length - 1 && suffix}
-            </code>
-          </div>
-        ))}
-        {after.map((s, i) => (
-          <div key={i}>
-            <span>{line + matched.length + i}</span>
-            <code>{s}</code>
-          </div>
-        ))}
-      </div>
+      <Listing {...data} wrap={wrap} />
     </>
   );
 }

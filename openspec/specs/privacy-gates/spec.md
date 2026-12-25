@@ -53,23 +53,26 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 #### Scenario: Distinguish multiple findings in one event
 
 - **WHEN** a reviewer opens the details of a finding
-- **THEN** the panel uses the original event to identify the source, line and likely field name
-- **AND** a separate explicit reveal temporarily displays only the selected match
+- **THEN** the panel shows the source and line with a masked snippet
+- **AND** an explicit reveal uses the original event to show the likely field name and selected context temporarily
 - **AND** no match text is stored in the report, notification, log or plugin RPC
 - **AND** an unavailable or mismatched event cannot reveal a value
 
-#### Scenario: Inspect the context of a revealed match
+#### Scenario: Compare occurrences in the thread review
 
-- **WHEN** a reviewer requests context beside Hide during a temporary reveal
-- **THEN** the panel highlights only the selected occurrence on its full line and shows up to two lines above and below within the same text field
-- **AND** toggling context does not extend the ten-second reveal
-- **AND** Hide, loss of focus or expiry removes both the match and its context
+- **WHEN** a group appears in Active or Suppressed
+- **THEN** it starts with the earliest retained occurrence and Show all lists the rest chronologically with separators
+- **AND** only the code area expands, with compact event links and visibility controls, one heading and one set of group actions
+- **AND** expanding or receiving another occurrence does not read or reveal its text
+- **AND** a reviewer can reveal one snippet or all listed snippets in the expanded group for ten seconds
+- **AND** each numbered snippet highlights the selected occurrence on its full line with up to two lines above and below within the same field
+- **AND** hiding, leaving the tab, loss of focus or expiry clears revealed text and late replies cannot restore it
 - **AND** the surrounding text stays out of plugin storage and RPC
 
 #### Scenario: Recognize built-in formats while reviewing an exposure
 
 - **WHEN** a finding matches one or more built-in presets, even if they are disabled
-- **THEN** BB shows the matching preset names beneath the occurrence in Active and Suppressed without requiring a reveal
+- **THEN** BB shows the matching preset names once per group in Active and Suppressed without requiring a reveal
 - **AND** recognition uses the same range, assignment quotes and contextual markers as ignore matching
 - **AND** labels contain only built-in names and change neither the decision nor the mention
 - **AND** older reports and inspection failures need no labels
@@ -84,27 +87,149 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 
 #### Scenario: Follow a finding mention
 
-- **WHEN** a reviewer clicks a finding mention in a draft or sent message
+- **WHEN** a reviewer clicks the label of a finding mention in a draft or sent message
 - **THEN** Privacy opens in the source thread and selects Active or Suppressed without changing group expansion
 - **AND** the panel scrolls to the matching occurrence or its collapsed group and briefly highlights it without opening or revealing the original event
 - **AND** a collapsed group identifies the linked occurrence during the highlight
-- **AND** an expired mention shows an unavailable notice instead of selecting another finding in that event
+- **AND** a mention outside the current report identifies a historical match or shows an unavailable notice without selecting a different finding
 
-#### Scenario: Ask for an explanation in a side chat
+#### Scenario: Preserve chat links across rescans and report rollover
 
-- **WHEN** a reviewer selects Explain in Side Chat
-- **THEN** BB prepares an editable question with the same location mention without reading the event
-- **AND** on submission a separate side chat starts without copying the original thread history
-- **AND** both drafts follow ordinary dispatch inspection without an automatic exception
+- **WHEN** a rescan replaces a thread report or newer findings push an occurrence beyond the 200 recent flags
+- **THEN** the plugin retains the occurrence UUID, category, event sequence and validated location in the source thread's history
+- **AND** draft, sent and reply mentions can still resolve the original occurrence after a plugin reload, including links issued before history storage was enabled
+- **AND** the history contains no event text, matched values, comparison tags or decisions
+- **AND** historical occurrences alone never affect counts, dismissals, agent tools or the current review list
+- **AND** only a local reveal reads the original event, and a missing event or a changed identity or invalid range cannot reveal a substitute
+- **AND** a legacy mention keeps its original archived range if a later match starts at the same byte and ends elsewhere
+- **AND** a failed history write leaves the previous report available and marks inspection incomplete
+- **AND** deleting the source thread removes its history, report and decisions without changing other threads
+
+#### Scenario: Reveal a finding from a mention
+
+- **WHEN** a finding mention appears in the composer, a sent message or an agent explanation
+- **THEN** the mention includes a small eye control
+- **AND** activating the eye reveals only the current match in place for up to ten seconds without navigating or sending a message
+- **AND** the draft, sent text and copied mention retain only the original reference during reveal
+- **AND** no event is read before activation or for stale references
+- **AND** hiding, losing focus or removing the mention discards the reveal and any late result
+
+#### Scenario: Start an explanation in Side Chat
+
+- **WHEN** a reviewer chooses Explain or Explain all
+- **THEN** BB opens a hidden Side Chat fork at the current conversation tip with inherited history and immediately requests the explanation once
+- **AND** only the clickable finding or All secrets mention appears in the sent message
+- **AND** the agent-only instruction asks for the analysis and for replies in the language of the user's most recent substantive message in the inherited conversation
+- **AND** the plugin leaves both composers untouched even on remount, reads no matched value and never submits a draft or retries automatically
+- **AND** only the original plugin-attributed message consisting of that single mention can start the review
+- **AND** the client selects the new Side Chat before waiting for it to be idle and sending the mention
+- **AND** a failure to attach or select the tab prevents submission and a failed startup or send shows a visible error
+
+#### Scenario: BB rechecks a pending explanation
+
+- **WHEN** BB repeats dispatch before resolving an automatic Explain or Explain all mention, including after a provisioning wait
+- **THEN** the same plugin-attributed user mention in the same fork can pass inspection again with the original selection until the review expires
+- **AND** a queued recheck requires a single claimed inline message containing only that original mention, with the same queue identity on later checks
+- **AND** edits, additional messages, send-once overrides and substituted selections never qualify for this recheck
+- **AND** resolution consumes the approval once and no subsequent recheck can reuse it
+
+#### Scenario: End a review on deletion
+
+- **WHEN** BB deletes the review fork or source thread
+- **THEN** the plugin forgets its pending and active reviews and ordinary mention grants
+- **AND** an in-flight lookup cannot restart the deleted review
+- **AND** a deleted fork cannot resolve historical reply links
+
+#### Scenario: Explain a single value
+
+- **WHEN** a reviewer chooses Explain
+- **THEN** BB sends a clickable finding mention linking to the first occurrence just like a dragged mention
+- **AND** the agent-only question asks what the finding is, where it is used and whether it is a real secret, supplies a UUID and instructs the agent to request masked usage with privacy_finding_context or the equivalent BB command, without reading the event or including its value in agent-only input
+- **AND** the visible message and mention contain no attached value or serialized records
+- **AND** the scoped mention cannot start a second review or grant context to another thread
+- **AND** dispatch checks the structured mention and the visible message before BB resolves the attachment
+- **AND** only a successful inspection of the original request authorizes one resolution of the original selection, with no exception for the same value pasted beside the mention
+- **AND** an invalid or expired review gives an instruction to reopen Explain distinct from detector failure
+
+#### Scenario: Ask the agent to list the findings
+
+- **WHEN** a reviewer submits Explain all for Active or Suppressed, even for one group
+- **THEN** a single All secrets mention without an eye instructs the agent to call privacy_list_findings without attaching individual findings or values again
+- **AND** the entire question passes ordinary inspection with no review exemption
+- **AND** only that side chat can request its groups by UUID from the selected list, with categories, presets and locations but no original event text or values
+- **AND** the agent cannot select another thread or include inspection failures
+- **AND** changed or expired groups cannot resolve to substitute findings
+
+#### Scenario: Identify a reviewed finding independently of list order
+
+- **WHEN** a finding is listed again or the same history is rescanned
+- **THEN** the UUID is stable for the same source thread and first occurrence regardless of list order or suppression
+- **AND** the UUID contains no value fingerprint and grants no access outside the current selection
+- **AND** tool calls, commands and reply directives use UUIDs, while numbers serve as display labels only
+- **AND** changed membership invalidates the old review even when the first occurrence remains
+
+#### Scenario: Open the reviewed list from All secrets
+
+- **WHEN** a reviewer clicks All secrets in a draft or sent message
+- **THEN** Privacy opens the current Active or Suppressed list in the original thread, matching the choice at review creation
+- **AND** navigation requires no active review session and neither sends a message nor reveals a value
+
+#### Scenario: Review without native agent tools
+
+- **WHEN** the provider does not expose the review tools to the Side Chat
+- **THEN** the plugin supplies the BB command to list the same UUIDs and metadata in that review
+- **AND** the command accepts no thread selector or value and fails closed outside an active review
+- **AND** proposing UUIDs through the command requires the same validation, reviewer confirmation and recheck as the native tool
+
+#### Scenario: Ask for usage context by finding UUID
+
+- **WHEN** an agent requests usage context for one group by UUID in its current review
+- **THEN** the tool or BB command returns a bounded page of excerpts at the reviewed locations, keeping each excerpt within its original field
+- **AND** the selected value and nearby recorded matches including suppressed ones are masked before returning context
+- **AND** masking includes overlapping ranges across the selected match and unquoted repetitions of quoted credentials before clipping the excerpt
+- **AND** masking uses the inspected UTF-8 bytes even when encoding replaced an unpaired surrogate in the original event
+- **AND** missing, changed, unsafe or expired locations cannot return event text
+- **AND** a list request without a finding UUID returns metadata alone
+
+#### Scenario: Show a finding inside a side chat reply
+
+- **WHEN** the explaining agent includes a finding UUID in its reply
+- **THEN** the hidden finding uses the same BB mention style, icon, category and event number as in the draft and sent message
+- **AND** opening the eye keeps the pill, icon and label in place and shows the value beside the eye inside the same pill
+- **AND** copying the revealed mention still copies only the reference
+- **AND** the mention is built from scoped review metadata and never contains the value
+- **AND** the reviewer can reveal the match in place for ten seconds without opening the panel or reading surrounding lines into the chat
+- **AND** a reply can still display and locally reveal its exact original occurrence after the group changes, the review expires or the plugin reloads
+- **AND** display recovery requires the original Privacy Guard fork and a matching UUID in the source report or its history and never renews agent access
+- **AND** only explicit reveal reads the event, and invalid or missing locations show no value
+- **AND** hiding, loss of focus or expiry clears the value including late results
+- **AND** ordinary dragged mentions use the same masked context tool without authorizing a dismissal
+
+#### Scenario: Resolve false positives after explanation
+
+- **WHEN** the explaining agent proposes finding UUIDs from its active selection as false positives
+- **THEN** the reviewer can confirm the proposed groups in the side chat
+- **AND** only still-current selected occurrences move to Suppressed under the usual repeat policy
+- **AND** cancellation, unrelated threads, expired reviews, invalid UUIDs and changed selections cannot dismiss findings
 
 #### Scenario: Discuss a finding without counting another exposure
 
 - **WHEN** a finding mention is sent
-- **THEN** the agent receives the original thread and event reference, source, line and match position when available
+- **THEN** the agent receives a UUID and instructions to request masked usage through the same tool or command as Explain
 - **AND** the mention resolves from report metadata alone and a stale or invalid reference cannot resolve
 - **AND** dispatch and history inspection see `[SECRET]` in place of the finding label
 - **AND** the reference itself increases neither unique nor repeat counts, including after a rescan
 - **AND** other text, including an actual credential next to the reference, remains subject to inspection at its original byte positions
+
+#### Scenario: Request masked context from an ordinary mention
+
+- **WHEN** a user sends a structured finding mention in an ordinary chat
+- **THEN** only the receiving thread can request masked excerpts for that selected group after the turn is recorded
+- **AND** multiple mentions can refer to distinct source threads or occurrences in the same message
+- **AND** the grant requires a new user turn recorded after dispatch inspection with that mention and resolved instruction and no later request or rejection, expires after 30 minutes or plugin reload and fails if the group changes or leaves the live report
+- **AND** a rejected attempt cannot authorize a later identical request without a fresh inspection
+- **AND** a typed label, a UUID alone, a rejected draft, another sender or a display-only history lookup grants no access
+- **AND** ordinary mentions do not grant list or dismissal access or override context access from a valid Side Chat review
 
 #### Scenario: Review repeated exposures in one thread
 
@@ -459,6 +584,12 @@ The user MUST be able to override a single inspected submission and suppress or 
 - **AND** the same text in a tool result or a later ordinary send has no exemption
 - **AND** an incomplete required inspection cannot be overridden
 
+#### Scenario: Keep one-time sends separate from automatic reviews
+
+- **WHEN** a reviewer sends an ordinary finding mention with a one-time override
+- **THEN** the normal inspection and one-time send rules apply
+- **AND** the override cannot authorize a scoped Explain or Explain all request or dismiss the source finding
+
 #### Scenario: Dismiss a recorded finding
 
 - **WHEN** the user marks a finding as not secret
@@ -469,8 +600,16 @@ The user MUST be able to override a single inspected submission and suppress or 
 
 - **WHEN** a reviewer acts on a collapsed group of repeated findings
 - **THEN** the button shows the number of occurrences and changes only those in that group in the selected tab
-- **AND** expanding the group allows each occurrence to be dismissed or restored individually
-- **AND** later occurrences of the same value still require review
+- **AND** expanding the code keeps the group action with individual dismissal or restoration available through a compact menu
+
+#### Scenario: Repeat a dismissed value
+
+- **WHEN** a new occurrence matches a value marked as not secret in the same thread
+- **THEN** it joins Suppressed without an alert while a matching dismissal remains in the report
+- **AND** existing active occurrences and individual restores stay active across history scans
+- **AND** restoring the last matching dismissal returns future occurrences to normal review
+- **AND** one-time submissions, failed inspections and findings without comparable values cannot suppress repeats
+- **AND** dispatch checks and other threads remain independent
 
 ### Requirement: Optional persistent model connection
 

@@ -42,6 +42,7 @@ export const presetLabels = z
   .max(preset.options.length)
   .refine((names) => new Set(names).size === names.length);
 
+export const eventLimit = 524288;
 export const locationSchema = z
   .object({
     eventId: z.string().min(1).max(256),
@@ -59,9 +60,15 @@ export const locationSchema = z
     end: z.number().int().positive(),
     size: z.number().int().positive(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ start, end, size }) => start < end && end <= size && size <= eventLimit,
+  );
 export type Location = z.infer<typeof locationSchema>;
 
+export const findingIdSchema = z.uuid({ version: "v5" });
+export const reportLimit = 200;
+export const privacyPlugin = "ai-privacy-guard";
 export const findingProvider = "finding";
 export const threadIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -70,19 +77,30 @@ export function categoryLabel(kind: string) {
   return kind.replaceAll("_", " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function findingThread(id: unknown) {
-  if (typeof id !== "string" || id.length > 200) return;
-  const [thread, seq, kind, start, ...rest] = id.split(":");
+// Scoped Explain mentions point to the same location as an ordinary drag.
+export function parseFindingReference(id: unknown) {
+  if (typeof id !== "string" || id.length > 256) return;
+  const token = /:review-([a-f0-9]{32})$/.exec(id);
+  const reference = token ? id.slice(0, token.index) : id;
+  const [thread, seq, kind, start, uuid, ...rest] = reference.split(":");
   if (
     rest.length ||
+    (uuid !== undefined && !findingIdSchema.safeParse(uuid).success) ||
     !threadIdPattern.test(thread) ||
     !kinds.safeParse(kind).success ||
-    !/^[0-9]{1,16}$/.test(seq) ||
+    !/^(?:0|[1-9][0-9]{0,15})$/.test(seq) ||
     !Number.isSafeInteger(Number(seq)) ||
-    !/^(?:-|[0-9]{1,6})$/.test(start)
+    !/^(?:-|0|[1-9][0-9]{0,5})$/.test(start)
   )
     return;
-  return thread;
+  return {
+    thread,
+    reference,
+    uuid,
+    token: token?.[1],
+    label: categoryLabel(kind) + " #" + seq,
+    hasLocation: start !== "-",
+  };
 }
 
 // A short label alone (for example a number after a token name) is not
@@ -92,7 +110,7 @@ export function collectReference(labels: Set<string>, value: unknown) {
     !value ||
     typeof value !== "object" ||
     !("pluginId" in value) ||
-    value.pluginId !== "ai-privacy-guard" ||
+    value.pluginId !== privacyPlugin ||
     !("kind" in value) ||
     value.kind !== "plugin" ||
     !("itemId" in value) ||
@@ -101,15 +119,14 @@ export function collectReference(labels: Set<string>, value: unknown) {
   )
     return;
   const id = value.itemId.slice(findingProvider.length + 1);
-  if (!findingThread(id)) return;
-  const [, seq, kind] = id.split(":");
-  labels.add(`${categoryLabel(kind)} #${seq}`);
+  const parsed = parseFindingReference(id);
+  if (parsed) labels.add(parsed.label);
 }
 
-// Build the pill from report metadata only, even when Details is visible.
+// Build the pill from report metadata only, even during a reveal.
 export function findingMention(
   threadId: string,
-  { kind, seq, location }: Issue,
+  { kind, seq, location, uuid }: Issue,
 ) {
   if (
     !threadIdPattern.test(threadId) ||
@@ -118,12 +135,27 @@ export function findingMention(
     seq < 0
   )
     return;
+  if (uuid !== undefined && !findingIdSchema.safeParse(uuid).success) return;
   if (location && !locationSchema.safeParse(location).success) return;
   return {
     provider: findingProvider,
-    id: `${threadId}:${seq}:${kind}:${location?.start ?? "-"}`,
+    id:
+      `${threadId}:${seq}:${kind}:${location?.start ?? "-"}` +
+      (uuid ? ":" + uuid : ""),
     label: `${categoryLabel(kind)} #${seq}`,
   };
+}
+// Legacy mentions predate occurrence UUIDs and only specify the start byte.
+export function matchesFindingReference(
+  thread: string,
+  issue: Issue,
+  reference: string,
+) {
+  return (
+    findingMention(thread, issue)?.id === reference ||
+    (issue.uuid !== undefined &&
+      findingMention(thread, { ...issue, uuid: undefined })?.id === reference)
+  );
 }
 export type FindingMention = NonNullable<ReturnType<typeof findingMention>>;
 
@@ -153,13 +185,13 @@ export function eventView(event: Event) {
     [];
   let offset = 0;
   function add(text: string, source: Source) {
-    if (offset + text.length > 524288) throw new Error("Limit");
+    if (offset + text.length > eventLimit) throw new Error("Limit");
     fields.push(text);
     const start = offset;
     let line = 1;
     for (const part of text.split("\n")) {
       const end = offset + encoder.encode(part).length;
-      if (end > 524288) throw new Error("Limit");
+      if (end > eventLimit) throw new Error("Limit");
       lines.push({ start: offset, end, line: line++, source });
       offset = end + 1;
     }
@@ -245,12 +277,36 @@ export function locate(
   return { eventId, source, line, start, end, size };
 }
 
-// Re-read through the viewer's own BB session. Never send values via plugin RPC.
+// Assignment findings can include matching quotes in their display range.
+// Comparison and context masking must agree on the actual value.
+export function valueRange(
+  bytes: Uint8Array,
+  kind: string,
+  { start, end }: { start: number; end: number },
+) {
+  const quote = bytes[start];
+  if (
+    kind === "credential" &&
+    end - start > 2 &&
+    (quote === 34 || quote === 39) &&
+    bytes[end - 1] === quote
+  )
+    return { start: start + 1, end: end - 1 };
+  return { start, end };
+}
+
 export function matchInEvent(event: Event, location: Location) {
-  const view = eventView(event);
+  return matchInView(eventView(event), location);
+}
+
+export function matchInView(
+  view: ReturnType<typeof eventView>,
+  location: Location,
+  bytes = encoder.encode(view.text),
+) {
   const { start, end } = location;
   if (
-    event.id !== location.eventId ||
+    view.eventId !== location.eventId ||
     view.size !== location.size ||
     start >= end
   )
@@ -260,7 +316,6 @@ export function matchInEvent(event: Event, location: Location) {
   const row = lines[index];
   if (!row || row.source !== location.source || row.line !== location.line)
     return;
-  const bytes = encoder.encode(view.text);
   const prefix = decoder.decode(bytes.subarray(row.start, start)).slice(-128);
   const field = prefix.match(
     /(?:^|[^\p{L}\p{N}_.-])([\p{L}_][\p{L}\p{N}_.-]{0,62})["']?\s*(?:[:=]| is )\s*["']?$/u,
@@ -318,7 +373,16 @@ export function groupIssues(issues: Issue[], incomplete = false) {
       else counts.unique++;
     }
   }
-  return { groups: [...groups.values()], counts };
+  // Keep recent groups first, but read each group from its oldest match.
+  return {
+    groups: [...groups.values()].map((group) =>
+      group.sort(
+        (a, b) =>
+          a.seq - b.seq || (a.location?.start ?? 0) - (b.location?.start ?? 0),
+      ),
+    ),
+    counts,
+  };
 }
 
 export function activeCounts(report: Report) {

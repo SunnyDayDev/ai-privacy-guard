@@ -1,3 +1,6 @@
+import { usagePrompt } from "./explain.ts";
+import { createFindingHistory, findingId } from "./history.ts";
+import { registerExplanationTools } from "./explain-server.ts";
 import { dispatchScope, auditScope, origin } from "./exceptions.ts";
 import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
@@ -18,12 +21,19 @@ import {
   activeCounts,
   collectReference,
   findingProvider,
-  findingMention,
-  findingThread,
+  matchesFindingReference,
+  parseFindingReference,
+  reportLimit,
+  privacyPlugin,
 } from "./exposure.ts";
 
 import { fallbacks, modes } from "./policy.ts";
-import { createGrouper, Receipts } from "./review.ts";
+import {
+  applyDismissals,
+  createGrouper,
+  Receipts,
+  type ReviewDecision,
+} from "./review.ts";
 
 type StoredReport = Omit<Report, "issues"> & {
   issues: (Omit<Issue, "group" | "generation"> & { tag?: string })[];
@@ -75,49 +85,94 @@ export default function plugin(bb: BbPluginApi) {
       issues: [],
       incomplete: false,
     };
+  let archive: ReturnType<typeof createFindingHistory> | undefined;
+  const history = () => (archive ??= createFindingHistory(bb.storage));
+  async function occurrence(source: string, uuid: string) {
+    const report = await reportFor(source);
+    return (
+      report.issues.find((i) => i.uuid === uuid) ?? history().byId(source, uuid)
+    );
+  }
+  async function mentionFinding({ reference }: { reference: string }) {
+    const parsed = parseFindingReference(reference);
+    if (!parsed || parsed.token) return null;
+    const { thread: source, uuid } = parsed;
+    // For old start-only references prefer the original range over a later
+    // rescan that happens to start at the same byte.
+    const issue = uuid
+      ? await occurrence(source, uuid)
+      : (history().legacy(source, reference) ??
+        (await reportFor(source)).issues.find((i) =>
+          matchesFindingReference(source, i, reference),
+        ));
+    return issue && matchesFindingReference(source, issue, reference)
+      ? issue
+      : null;
+  }
   bb.ui.registerMentionProvider({
     id: findingProvider,
     label: "Privacy findings",
     search: () => [],
     async resolve(itemId) {
+      if (itemId.includes(":review-")) return explanations.resolve(itemId);
       // The client may supply any ID. Never use it to fetch event contents.
       const unavailable = new Error(
         "Finding unavailable. Refresh Privacy and attach it again.",
       );
-      const threadId = findingThread(itemId);
-      if (!threadId) throw unavailable;
-      const { issues } = await read(threadId);
-      const issue = issues.find(
-        (row) => findingMention(threadId, row)?.id === itemId,
-      );
-      if (!issue) throw unavailable;
-      const position = issue.location
-        ? `, ${issue.location.source}, line ${issue.location.line}, UTF-8 byte ${issue.location.start}`
-        : "";
-      return {
-        context: `Privacy Guard flagged [SECRET] in @thread:${threadId}#msg=${issue.seq}${position}. Discuss this location without retrieving or repeating the value.`,
-      };
+      const issue = await mentionFinding({ reference: itemId });
+      if (!issue?.uuid) throw unavailable;
+      return { context: usagePrompt(issue.uuid) };
     },
   });
   const receipts = new Receipts();
   const fallbackThreads = new Set<string>();
-  const hidden = async (id: string) =>
-    new Set((await kv.get<string[]>("hidden:" + id)) ?? []);
+  async function decisions(id: string) {
+    const rows =
+      (await kv.get<(string | [string, ReviewDecision])[]>("hidden:" + id)) ??
+      [];
+    const result = new Map<string, ReviewDecision>();
+    // Older reports stored only locations. User messages may be send-once
+    // receipts, so they cannot safely seed repeat dismissals.
+    if (rows.some((row) => typeof row === "string")) {
+      const report = await read(id);
+      const manual = new Set(
+        report.issues
+          .filter((i) => i.location && i.location.source !== "Message")
+          .map(issueKey),
+      );
+      for (const row of rows)
+        if (typeof row === "string")
+          result.set(row, manual.has(row) ? report.cursor : "once");
+    }
+    for (const row of rows) {
+      if (!Array.isArray(row) || row.length !== 2) continue;
+      const [key, decision] = row;
+      if (
+        typeof key === "string" &&
+        (decision === "restored" ||
+          decision === "once" ||
+          (Number.isSafeInteger(decision) && decision >= 0))
+      )
+        result.set(key, decision);
+    }
+    return result;
+  }
   let writes = Promise.resolve();
-  function mark(id: string, keys: string[], hide: boolean) {
+  function updateDecisions(
+    id: string,
+    update: (entries: Map<string, ReviewDecision>) => boolean,
+  ) {
     const op = writes.then(async () => {
-      const set = await hidden(id);
-      for (const k of keys)
-        if (hide) set.add(k);
-        else set.delete(k);
-      await kv.set("hidden:" + id, [...set].slice(-1000));
+      const entries = await decisions(id);
+      if (update(entries))
+        await kv.set("hidden:" + id, [...entries].slice(-1000));
     });
     writes = op.catch(() => {});
     return op;
   }
-  async function reportFor(id: string): Promise<Report> {
-    const [report, set] = await Promise.all([read(id), hidden(id)]);
-    // Only report-local numbers cross RPC, never server comparison tags.
+  async function reportFor(id: string, includeIds = true): Promise<Report> {
+    const [report, entries] = await Promise.all([read(id), decisions(id)]);
+    // Group numbers are report-local. Occurrence UUIDs survive rescans.
     const groups = new Map<string, number>();
     const generations = new Map<string, number>();
     function index(map: Map<string, number>, key: string) {
@@ -129,14 +184,36 @@ export default function plugin(bb: BbPluginApi) {
       dispatchFallback: fallbackThreads.has(id),
       issues: report.issues.map(({ tag, ...issue }) => ({
         ...issue,
+        ...(includeIds &&
+          issue.location && { uuid: findingId(id, issueKey(issue)) }),
         ...(tag && {
           group: index(groups, tag),
           generation: index(generations, tag.split(".")[0]),
         }),
-        suppressed: set.has(issueKey(issue)),
+        suppressed: (entries.get(issueKey(issue)) ?? "restored") !== "restored",
       })),
     };
   }
+  async function mark(id: string, keys: string[], hide: boolean) {
+    const report = await read(id);
+    const available = new Set(report.issues.map(issueKey));
+    if (!keys.every((k) => available.has(k))) throw new Error("Report changed");
+    await updateDecisions(id, (entries) => {
+      for (const key of keys) {
+        entries.delete(key);
+        entries.set(key, hide ? report.cursor : "restored");
+      }
+      return true;
+    });
+    bb.realtime.publish("reports", { id });
+  }
+  const explanations = registerExplanationTools(
+    bb,
+    reportFor,
+    occurrence,
+    mentionFinding,
+    mark,
+  );
   // Keep inspection on the server. Never interpret a remote path locally.
   async function localProject(environmentId: string | null) {
     if (!environmentId) return;
@@ -170,7 +247,17 @@ export default function plugin(bb: BbPluginApi) {
     } = ctx;
     const config = await settings.get();
     const text = input.text;
-    if (!config.enabled || !text.length) return { action: "proceed" };
+    const explaining = explanations.isReview(ctx);
+    const mentioned = input.blocks.some(
+      (block) =>
+        block.type === "text" &&
+        block.mentions?.some(
+          ({ resource }) =>
+            resource?.kind === "plugin" && resource.pluginId === privacyPlugin,
+        ),
+    );
+    if (!explaining && !mentioned && (!config.enabled || !text.length))
+      return { action: "proceed" };
     const source = origin(ctx);
     const scope = dispatchScope(ctx);
     function note(outcome: Submission["outcome"], hit?: Finding) {
@@ -192,6 +279,22 @@ export default function plugin(bb: BbPluginApi) {
       bb.realtime.publish("submissions", {});
     }
     try {
+      const userOverride =
+        initiator === "user" &&
+        !queuedMessages.length &&
+        stamp?.pluginId === privacyPlugin &&
+        stamp.data === "not-secret-once";
+      const review = explaining
+        ? await explanations.verify(ctx).catch(() => null)
+        : undefined;
+      if (review === null) {
+        note("incomplete");
+        return {
+          action: "reject",
+          message:
+            "Privacy Guard could not verify the finding mention. Choose Explain or Explain all again in Privacy.",
+        };
+      }
       const references = new Set<string>();
       for (const block of input.blocks)
         if (block.type === "text")
@@ -199,7 +302,7 @@ export default function plugin(bb: BbPluginApi) {
             collectReference(references, mention.resource);
       const decision = await inspectText(
         text,
-        config.dispatchMode,
+        config.enabled ? config.dispatchMode : "off",
         config.dispatchFallback,
         config.keepStrong,
         true,
@@ -214,11 +317,6 @@ export default function plugin(bb: BbPluginApi) {
         else fallbackThreads.delete(thread.id);
         bb.realtime.publish("reports", { id: thread.id });
       }
-      const userOverride =
-        initiator === "user" &&
-        !queuedMessages.length &&
-        stamp?.pluginId === "ai-privacy-guard" &&
-        stamp.data === "not-secret-once";
       if (userOverride) {
         const [latest] = await bb.sdk.threads.events.list({
           threadId: thread.id,
@@ -230,6 +328,8 @@ export default function plugin(bb: BbPluginApi) {
         note("blocked", decision.hits[0]);
         return rejection(text, decision.hits[0], decision.fallback);
       } else if (decision.excepted) note("excepted");
+      review?.accept();
+      if (!review && mentioned) await explanations.authorizeMentions(ctx);
       return { action: "proceed" };
     } catch {
       note("incomplete");
@@ -242,6 +342,7 @@ export default function plugin(bb: BbPluginApi) {
   });
 
   let disposed = false;
+  const deletedDuringAudit = new Set<string>();
   const active = new Set<string>(),
     pending = new Set<string>(),
     rescans = new Set<string>();
@@ -259,12 +360,16 @@ export default function plugin(bb: BbPluginApi) {
       return false;
     }
     active.add(id);
-    let report: StoredReport = { cursor: 0, issues: [], incomplete: true };
+    const cancelled = () => disposed || deletedDuringAudit.has(id);
     try {
-      report = reset ? report : await read(id);
+      let report = await read(id);
+      let restart = reset;
       do {
+        if (cancelled()) return false;
         pending.delete(id);
-        if (rescans.delete(id)) {
+        if (rescans.delete(id) || restart) {
+          if (report.issues.length) history().remember(id, report.issues);
+          restart = false;
           report = { cursor: 0, issues: [], incomplete: true };
           reset = true;
         }
@@ -288,8 +393,9 @@ export default function plugin(bb: BbPluginApi) {
         const project = current
           ? await localProject(current.environmentId)
           : undefined;
+        const muted = new Set<string>();
         for (const row of events) {
-          if (disposed) return false;
+          if (cancelled()) return false;
           try {
             const view = eventView(row);
             if (view.text.length) {
@@ -313,7 +419,6 @@ export default function plugin(bb: BbPluginApi) {
               if (decision.fallback)
                 report.fallbacks = (report.fallbacks ?? 0) + 1;
               const approved = receipts.match(id, row.seq, row.type, view);
-              const muted: string[] = [];
               for (const { hit, tag } of groupMatches(
                 id,
                 view.text,
@@ -332,33 +437,54 @@ export default function plugin(bb: BbPluginApi) {
                   hit.start >= approved.start &&
                   hit.end <= approved.end
                 )
-                  muted.push(issueKey(issue));
+                  muted.add(issueKey(issue));
               }
-              if (muted.length) await mark(id, muted, true);
             }
           } catch {
             report.issues.push({ kind: "incomplete", seq: row.seq });
           }
           report.cursor = row.seq;
         }
+        if (cancelled()) return false;
         if (events.length === 50) pending.add(id);
-        report.issues = report.issues.slice(-200);
+        const scanned = report.issues;
+        if (scanned.length > reportLimit)
+          history().remember(id, scanned.slice(0, -reportLimit));
+        report.issues = scanned.slice(-reportLimit);
+        if (events.length && scanned.length)
+          await updateDecisions(id, (entries) =>
+            applyDismissals(scanned, muted, entries),
+          );
         report.incomplete = pending.has(id);
-        if (disposed) return false;
+        if (cancelled()) return false;
         await kv.set("thread:" + id, report);
         if (events.length || reset) bb.realtime.publish("reports", { id });
       } while (pending.has(id) && !disposed);
       return true;
     } catch {
-      if (!disposed) {
-        await kv.set("thread:" + id, { ...report, incomplete: true });
+      // Never replace a report whose outgoing coordinates failed to persist.
+      if (cancelled()) return false;
+      const previous = await read(id);
+      if (!cancelled()) {
+        await kv.set("thread:" + id, { ...previous, incomplete: true });
         bb.realtime.publish("reports", { id });
       }
       return false;
     } finally {
       active.delete(id);
+      deletedDuringAudit.delete(id);
     }
   }
+  bb.events.on("thread.deleted", async ({ thread: { id } }) => {
+    if (active.has(id)) deletedDuringAudit.add(id);
+    pending.delete(id);
+    rescans.delete(id);
+    fallbackThreads.delete(id);
+    history().forget(id);
+    await writes;
+    await kv.delete("thread:" + id);
+    await kv.delete("hidden:" + id);
+  });
   bb.events.on("experimental_thread.events", async ({ thread }) => {
     const config = await settings.get();
     if (config.enabled && config.auditMode !== "off") await audit(thread.id);
@@ -379,6 +505,9 @@ export default function plugin(bb: BbPluginApi) {
     return { path: env.path, hostId: env.hostId };
   }
   bb.rpc.register(rpc, {
+    startReview: explanations.start,
+    reviewFinding: explanations.lookup,
+    mentionFinding,
     async submissions({ id }) {
       const thread = await bb.sdk.threads.get({ threadId: id });
       const project = thread.projectId;
@@ -435,11 +564,7 @@ export default function plugin(bb: BbPluginApi) {
     },
     report: ({ id }) => reportFor(id),
     async suppress({ id, keys, hidden: hide }) {
-      const available = new Set((await read(id)).issues.map(issueKey));
-      if (!keys.every((k) => available.has(k)))
-        throw new Error("Report changed");
       await mark(id, keys, hide);
-      bb.realtime.publish("reports", { id });
       return true;
     },
     rescan: async ({ id }) => {
@@ -450,7 +575,7 @@ export default function plugin(bb: BbPluginApi) {
     async counts({ ids }) {
       const result: Record<string, Counts> = {};
       for (const id of ids) {
-        const counts = activeCounts(await reportFor(id));
+        const counts = activeCounts(await reportFor(id, false));
         if (counts) result[id] = counts;
       }
       return result;

@@ -1,9 +1,12 @@
+import { usagePrompt } from "./explain.ts";
 import type { Scope } from "./exceptions.ts";
 import {
   categoryLabel,
+  eventLimit,
   kinds,
   locationSchema,
   presetLabels,
+  privacyPlugin,
 } from "./exposure.ts";
 import { evaluate, type Detector } from "./policy.ts";
 import { execFile } from "node:child_process";
@@ -99,7 +102,7 @@ async function inspect(
   const args =
     detector === "configured" ? ["scan"] : ["scan", "--detector", detector];
   const timeout = interactive ? (detector === "model" ? 2000 : 1200) : 8000;
-  if (Buffer.byteLength(text) > 524288) throw new Error("Limit");
+  if (Buffer.byteLength(text) > eventLimit) throw new Error("Limit");
   const { code, body } = await execute(
     args,
     text,
@@ -146,10 +149,25 @@ const label = String.raw`(?:${kindsPattern}) #[0-9]{1,16}`;
 const labels = new RegExp(String.raw`(?:@(${label})(?!\w)|^(${label})$)`, "g");
 // On replay BB may keep only the agent-only context block. Accept exactly
 // the provider's metadata format, never arbitrary text after the header.
+const contextHeader = String.raw`^Context for @((?:${kindsPattern}) #([0-9]{1,16})) \(resolved by plugin "${privacyPlugin}"\):\n\n`;
 const contexts = new RegExp(
-  String.raw`^Context for @((?:${kindsPattern}) #([0-9]{1,16})) \(resolved by plugin "ai-privacy-guard"\):\n\n` +
+  contextHeader +
     String.raw`Privacy Guard flagged \[SECRET\] in @thread:thr_[23456789abcdefghijkmnpqrstuvwxyz]{10}#msg=\2` +
     String.raw`(?:, (?:${sourcesPattern}), line [0-9]{1,6}, UTF-8 byte [0-9]{1,6})?\. Discuss this location without retrieving or repeating the value\.$`,
+  "gm",
+);
+// The ID in the CLI fallback must be the same as the one in the prompt.
+const [prefix, middle, suffix] = usagePrompt("@")
+  .split("@")
+  .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+const usageContexts = new RegExp(
+  contextHeader +
+    prefix +
+    String.raw`([a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})` +
+    middle +
+    String.raw`\3` +
+    suffix +
+    "$",
   "gm",
 );
 type Field = { start: number; text: string };
@@ -159,7 +177,7 @@ export function inspectionView(
   messages: Field[] = [{ start: 0, text }],
   references = new Set<string>(),
 ) {
-  if (Buffer.byteLength(text) > 524288) throw new Error("Limit");
+  if (Buffer.byteLength(text) > eventLimit) throw new Error("Limit");
   const spans: { start: number; end: number }[] = [];
   let bytes: Buffer | undefined;
   function mask(field: Field, pattern: RegExp, context: boolean) {
@@ -181,7 +199,10 @@ export function inspectionView(
       last = match.index + match[0].length;
     }
   }
-  for (const field of messages) mask(field, contexts, true);
+  for (const field of messages) {
+    mask(field, contexts, true);
+    mask(field, usageContexts, true);
+  }
   if (references.size) for (const field of messages) mask(field, labels, false);
   return {
     text: bytes?.toString() ?? text,

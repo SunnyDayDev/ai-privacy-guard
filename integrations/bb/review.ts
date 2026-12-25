@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { eventView } from "./exposure.ts";
+import { valueRange, issueKey, type eventView } from "./exposure.ts";
+import type { Issue } from "./contract.ts";
 import type { Finding } from "./guard.ts";
 
 // Compare only validated scanner spans. Never keep the key or matched bytes in BB.
@@ -12,18 +13,7 @@ export function createGrouper() {
     const seen = new Set<string>();
     const matches = [];
     for (const hit of hits) {
-      let { start, end } = hit;
-      // The assignment rule includes surrounding quotes in the location.
-      const quote = bytes[start];
-      if (
-        hit.category === "credential" &&
-        end - start > 2 &&
-        (quote === 34 || quote === 39) &&
-        bytes[end - 1] === quote
-      ) {
-        start++;
-        end--;
-      }
+      const { start, end } = valueRange(bytes, hit.category, hit);
       const span = start + ":" + end;
       if (seen.has(span)) continue;
       seen.add(span);
@@ -41,6 +31,31 @@ export function createGrouper() {
     }
     return matches;
   };
+}
+
+// A numeric decision is the last event already reviewed when dismissing.
+// Never apply it retroactively to active siblings during a history scan.
+export type ReviewDecision = number | "once" | "restored";
+
+export function applyDismissals(
+  issues: (Issue & { tag?: string })[],
+  receipts: Set<string>,
+  entries: Map<string, ReviewDecision>,
+) {
+  const after = new Map<string, number>();
+  const size = entries.size;
+  for (const issue of issues) {
+    const { tag, seq } = issue;
+    const key = issueKey(issue);
+    const decision = entries.get(key);
+    if (tag && typeof decision === "number") {
+      after.set(tag, Math.min(decision, after.get(tag) ?? Infinity));
+    } else if (decision === undefined) {
+      if (receipts.has(key)) entries.set(key, "once");
+      else if (tag && seq > (after.get(tag) ?? Infinity)) entries.set(key, seq);
+    }
+  }
+  return entries.size !== size;
 }
 
 // The composer stamp authorizes only the live dispatch. These short-lived

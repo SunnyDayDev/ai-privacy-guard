@@ -1,19 +1,20 @@
-import React, {
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import React, { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import {
-  experimental_NewThreadComposer as NewThreadComposer,
   experimental_useAppPanel,
-  ThreadChat,
-  useBbContext,
+  experimental_showErrorToast,
+  useRpc,
   useComposer,
   useSdk,
 } from "@get-bb/plugin-sdk/app";
-import { z } from "zod";
-import { type FindingMention, threadIdPattern } from "./exposure.ts";
+
+import type { Issue, rpc } from "./contract.ts";
+import { reviewMessage, reviewMention } from "./explain.ts";
+import {
+  findingMention,
+  issueKey,
+  privacyPlugin,
+  type FindingMention,
+} from "./exposure.ts";
 
 // A gesture spans independent composer slots. Never read an external payload
 // or keep a revealed selection alive when the panel hides it.
@@ -108,100 +109,108 @@ export function FindingDropTarget() {
   ) : null;
 }
 
-export const sideChat = {
-  id: "explain",
-  context: { kind: "thread" },
-  availability: "action",
-} as const;
-
-const chatParams = z
-  .object({ threadId: z.string().regex(threadIdPattern) })
-  .strict();
-
-export function ExplanationChat({ params }: { params: unknown }) {
-  const parsed = chatParams.safeParse(params);
-  if (!parsed.success) return <p role="alert">Side chat unavailable.</p>;
-  return (
-    <ThreadChat
-      threadId={parsed.data.threadId}
-      variant="compact"
-      layout="contained"
-      className="h-full"
-    />
-  );
-}
-
-export function ExplanationDraft({
-  threadId,
-  environment,
-  reference,
-  back,
-}: {
-  threadId: string;
-  environment: { id: string } | null;
-  reference: FindingMention;
-  back: () => void;
-}) {
+export function useExplain(source: string, setNotice: (s: string) => void) {
   const panel = experimental_useAppPanel();
+  const client = useRpc<typeof rpc>();
   const sdk = useSdk();
-  const { projectId } = useBbContext();
-  const [created, setCreated] = useState<string>();
-  function open(id: string) {
-    if (
-      panel.openTab({
-        tab: sideChat,
-        title: "Privacy · Side Chat",
-        params: { threadId: id },
-      })
-    )
-      back();
-    else setCreated(id);
-  }
-  return (
-    <>
-      <div className="apg">
-        <button onClick={back}>← Review</button>
-        <h3>Explain in Side Chat</h3>
-        <p>
-          Starts a separate chat without the original conversation. Only the
-          finding location is shared.
-        </p>
-      </div>
-      {created ? (
-        <ExplanationChat params={{ threadId: created }} />
-      ) : (
-        <NewThreadComposer
-          defaultProjectId={projectId ?? undefined}
-          defaultEnvironment={
-            environment
-              ? { type: "reuse", environmentId: environment.id }
-              : undefined
-          }
-          layout="document"
-          draftKey={JSON.stringify(["privacy-explain", reference.id])}
-          initialPrompt={[
-            "Explain ",
-            reference,
-            ". Why might this be sensitive? How can I check for a false positive, and what should I do if it was exposed? Use the location metadata only. Do not retrieve the value.",
-          ]}
-          focusRequest={1}
-          onSubmit={async (request) => {
-            // A fork would carry the potentially exposed history into the new chat.
-            const chat = await sdk.threads
-              .spawn({
-                ...request,
-                visibility: "hidden",
-                lifecycleOwnerThreadId: threadId,
-              })
-              .catch(() => {
-                throw new Error(
-                  "Could not start the side chat. Check the draft and project settings.",
-                );
-              });
-            open(chat.id);
-          }}
-        />
-      )}
-    </>
-  );
+  const busy = useRef(false);
+  return async (suppressed: boolean, issue?: Issue) => {
+    if (busy.current) return;
+    busy.current = true;
+    setNotice("");
+    try {
+      const ref = issue ? findingMention(source, issue) : null;
+      if (issue && !ref) throw new Error();
+      const { threadId, token } = await client.call("startReview", {
+        id: source,
+        key: issue ? issueKey(issue) : null,
+        suppressed,
+      });
+      const mention = reviewMention(ref ?? { source, suppressed }, token);
+      // panel.openTab is limited to this plugin's own tabs. Append BB's
+      // Side chat using the revision-checked thread tab API, then select it.
+      const tab = {
+        kind: "plugin-panel" as const,
+        id: crypto.randomUUID(),
+        pluginId: "side-chat",
+        actionId: "side-chat",
+        title: "Side chat",
+        paramsJson: JSON.stringify({
+          threadId,
+          sourceThreadId: source,
+          sourceMessageText: "",
+          sourceSeqEnd: null,
+        }),
+      };
+      const { revision, tabs } = await sdk.threads.tabs.get({
+        threadId: source,
+      });
+      await sdk.threads.tabs.update({
+        threadId: source,
+        expectedRevision: revision,
+        tabs: [...tabs, tab],
+      });
+      let selected = false;
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const match = panel
+          .getTabs()
+          .tabs.find(
+            ({ detail }) =>
+              detail.kind === "plugin" &&
+              detail.pluginId === "side-chat" &&
+              detail.params &&
+              typeof detail.params === "object" &&
+              "threadId" in detail.params &&
+              detail.params.threadId === threadId,
+          );
+        if (match) {
+          selected = panel.selectTab(match.key);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (!selected) {
+        setNotice("Could not select Side chat. No explanation was sent.");
+        return;
+      }
+      try {
+        // BB queues sends made while the fork is still provisioning.
+        // Wait for this fork only. Never steer a turn started by the user.
+        const deadline = Date.now() + 60_000;
+        for (let delay = 100; ; delay = Math.min(delay * 2, 1000)) {
+          const fork = await sdk.threads.get({ threadId });
+          if (fork.id !== threadId) throw new Error();
+          if (fork.status === "idle") break;
+          if (
+            (fork.status !== "starting" && fork.status !== "pending") ||
+            Date.now() >= deadline
+          )
+            throw new Error();
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+        const response = await sdk.threads.send({
+          threadId,
+          mode: "start",
+          originPluginId: privacyPlugin,
+          input: [reviewMessage(mention)],
+        });
+        if (response.delivery === "queued") {
+          setNotice(
+            "Explanation queued. Check Side chat before starting another review.",
+          );
+        }
+      } catch {
+        experimental_showErrorToast({
+          fallbackMessage: "Could not start the explanation",
+          error: new Error("Check Side chat before trying again in Privacy."),
+        });
+      }
+    } catch {
+      setNotice(
+        "Could not open Side chat. Check that the conversation can be forked and try again.",
+      );
+    } finally {
+      busy.current = false;
+    }
+  };
 }

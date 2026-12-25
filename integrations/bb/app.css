@@ -93,18 +93,55 @@
   opacity: 1;
   user-select: text;
 }
-.apg .match .value {
-  white-space: pre-wrap;
-  unicode-bidi: plaintext;
-  max-height: 7em;
-  overflow: auto;
-  padding: 7px;
-  border-radius: 6px;
-  background: color-mix(in srgb, currentColor 8%, transparent);
+.apg .exposure {
+  margin: 12px 0;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 9px;
+  font-size: 12px;
 }
-.apg .match .context {
+.apg .exposure .review-bar {
+  margin-top: 8px;
+}
+.apg .exposure .finding-actions {
+  padding: 0 10px 9px;
+}
+.apg .exposure .presets {
+  padding: 8px 10px 0;
+}
+.apg .occurrence details {
   position: relative;
-  max-height: 15em;
+}
+.apg .occurrence summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 4px;
+}
+.apg .occurrence details button {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  white-space: nowrap;
+  background: var(--popover, Canvas);
+}
+.apg .repeat .issue {
+  background: transparent;
+  border-color: transparent;
+}
+.apg .repeat .issue > small {
+  margin-inline-start: auto;
+}
+.apg .repeat .snippet-box {
+  margin-top: 0;
+}
+.apg .event-match {
+  padding: 4px 10px 10px;
+}
+.apg .event-match + .event-match {
+  border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+}
+.apg .occurrence button[aria-pressed] {
+  display: inline-flex;
+  padding: 5px 7px;
 }
 .apg .match mark {
   background: #ffda80;
@@ -188,7 +225,9 @@
   outline: 2px solid color-mix(in oklab, var(--primary) 55%, transparent);
   background: color-mix(in oklab, var(--primary) 12%, transparent);
 }
-[data-prompt-mention-resource*='"pluginId":"ai-privacy-guard"'][data-prompt-mention-resource*='"itemId":"finding:'] {
+[data-prompt-mention-resource*='"pluginId":"ai-privacy-guard"'][data-prompt-mention-resource*='"itemId":"finding:']:not(
+    [data-prompt-mention-resource*='"itemId":"finding:all:']
+  ) {
   cursor: pointer;
 }
 .apg .submission {
@@ -311,7 +350,7 @@
   line-height: 21px;
 }
 .apg .snippet-box > code,
-.apg .snippet-mask > code {
+.apg .snippet-box > div > code {
   margin: 0;
   opacity: 0.76;
   white-space: nowrap;
