@@ -147,13 +147,19 @@ for externally observable changes and exercise failure cases in tests.
 
 The report groups equal values within one thread and comparison generation.
 Manual dismissals carry the report cursor so earlier active locations remain
-active on replay. The adapter keeps up to 1,000 location decisions including
+active on replay. The adapter keeps all location decisions including
 individual restores and one-time submission receipts. Only comparable
 dismissals can hide later matches. No value allowlist is kept.
 
-The live report retains 200 recent flags in BB key-value storage. Before
-replacing the report on rescan or dropping older flags, the server writes
-their validated coordinates to the plugin's SQLite database. Inserts are
+The live report retains all findings and inspection failures. Reports and
+location decisions start in BB key-value storage. Each moves independently
+to the plugin's SQLite database before exceeding BB's 256 KB per-value
+limit. The SQLite row takes precedence and is written before the old entry
+is deleted. These records grow with the thread. Loading and rendering a
+full report costs more memory for long threads.
+
+Before replacing the report on rescan, the server writes validated
+coordinates to a separate SQLite history table. Inserts are
 idempotent by source thread and occurrence UUID. A failed write keeps the
 last saved report and marks it incomplete. History excludes values, text,
 comparison tags and decisions. It grows with distinct locations and is
@@ -223,8 +229,10 @@ five occurrences per page. It uses the same event, size, field and UTF-8
 checks as a reveal. Masking covers the entire event before cropping to
 the excerpt so overlapping matches, suppressed neighbors and unquoted
 repetitions of quoted credentials stay hidden.
-It withholds context for private key markers and potentially truncated events
-at the history cap. Unrecognized sensitive text can still occur in excerpts.
+It withholds context for private key markers and the first event of legacy
+reports saved at the old 200 flag limit. New events preserve this warning
+until a history scan rebuilds the report. Unrecognized sensitive text can
+still occur in excerpts.
 BB and the provider may retain these excerpts.
 
 BB owns the composer and sent mention elements. The plugin attaches

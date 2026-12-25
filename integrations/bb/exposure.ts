@@ -67,7 +67,6 @@ export const locationSchema = z
 export type Location = z.infer<typeof locationSchema>;
 
 export const findingIdSchema = z.uuid({ version: "v5" });
-export const reportLimit = 200;
 export const privacyPlugin = "ai-privacy-guard";
 export const findingProvider = "finding";
 export const threadIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;

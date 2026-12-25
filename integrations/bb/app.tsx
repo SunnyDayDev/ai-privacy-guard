@@ -41,7 +41,6 @@ import {
   issueKey,
   findingMention,
   parseFindingReference,
-  reportLimit,
   findingIdSchema,
   matchInEvent,
   type Location,
@@ -708,7 +707,7 @@ function ExposureGroup({
   );
 }
 
-// Report group numbers can change when old issues expire. Reuse a card
+// Report group numbers can change on rescan. Reuse a card
 // while any of its occurrences survives, even if the newest one changes.
 function useGroupKeys(groups: Issue[][]) {
   const previous = useRef({ members: new Map<string, number>(), next: 0 });
@@ -1068,10 +1067,18 @@ function Panel({ threadId }: ThreadProps) {
             )}
           </div>
           {visible.groups.length > 0 && <p>{describeCounts(visible.counts)}</p>}
-          {report && groupIssues(report.issues).counts.needsRescan && (
+          {report?.legacyTruncated ? (
             <p>
-              Use Scan session history to compare older matches with new ones.
+              Use Scan session history to check for earlier findings that the
+              previous version may have omitted.
             </p>
+          ) : (
+            report &&
+            groupIssues(report.issues).counts.needsRescan && (
+              <p>
+                Use Scan session history to compare older matches with new ones.
+              </p>
+            )
           )}
           {visible.groups.map((group, index) => (
             <ExposureGroup
@@ -1085,8 +1092,8 @@ function Panel({ threadId }: ThreadProps) {
             />
           ))}
           <p>
-            Up to {reportLimit} recent flags. Opening an event may reveal the
-            original value. Rotate exposed credentials.
+            Opening an event may reveal the original value. Rotate exposed
+            credentials.
           </p>
         </section>
       )}

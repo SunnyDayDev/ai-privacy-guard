@@ -545,9 +545,17 @@ after changing settings to refresh existing reports.
 The audit checks recorded turn starts, completed items, errors and turn diffs.
 BB masks the top-level `providerThreadId` when it is a UUID, preserving
 byte offsets. Identical values in messages or tool data still get inspected.
-It stores a cursor and up to 200 recent flags per thread with categories,
-event identifiers, source labels, positions, matching preset names and keyed comparison tags.
-Before a rescan or eviction, the plugin keeps the occurrence UUID, category
+The thread report keeps a cursor and every finding and inspection failure.
+It stores categories, event identifiers, source labels, positions, matching
+preset names and keyed comparison tags. Large reports take more local
+storage and may take longer to load or review.
+
+If a previous version kept only the latest 200 flags, run **Scan session
+history** once to recover earlier findings from available events. Until
+then, masked usage is unavailable for the first retained event because
+some of its matches may be missing.
+
+Before a rescan, the plugin keeps the occurrence UUID, category
 and event coordinates in a local history for that thread. This history grows
 with distinct locations until the source thread is deleted. It contains no
 matched values or snippets. Historical entries stay out of both review lists,
@@ -658,7 +666,7 @@ the eye reveals the match beside the label for ten seconds. Scroll long
 values horizontally inside the pill. Clicking the label opens the source
 finding. Copying the mention keeps only the reference.
 The eye reads the source event locally without sending the value to the agent.
-Reply links survive dismissals, rescans, report rollover and plugin reloads.
+Reply links survive dismissals, rescans and plugin reloads.
 Reveal still requires the original event. Links do not renew agent access.
 The agent still has its usual workspace access. Opening an explanation
 can generate new alerts.
@@ -811,7 +819,7 @@ source. Existing active occurrences stay active. Restore all suppressed
 occurrences of the value to resume alerts for new matches. This affects
 recorded findings only. Outgoing text still goes through inspection.
 
-Up to 1,000 location decisions per thread survive rescans. After a plugin
+Location decisions survive rescans, including for large groups. After a plugin
 restart, use **Scan session history** to compare across runs. Older hidden
 user messages remain hidden individually because earlier versions stored
 manual dismissals and one-time submissions identically. Restore and dismiss

@@ -12,7 +12,6 @@ import {
   matchInView,
   valueRange,
   parseFindingReference,
-  reportLimit,
   privacyPlugin,
 } from "./exposure.ts";
 
@@ -20,15 +19,14 @@ export const proposals = z
   .array(
     z
       .object({
-        number: z.number().int().min(1).max(reportLimit),
+        number: z.number().int().positive(),
         event: z.number().int().positive(),
-        count: z.number().int().min(1).max(reportLimit),
+        count: z.number().int().positive(),
         category: kinds,
       })
       .strict(),
   )
-  .min(1)
-  .max(reportLimit);
+  .min(1);
 
 export function reviewMention(
   ref: FindingMention | { source: string; suppressed: boolean },

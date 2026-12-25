@@ -12,7 +12,6 @@ import { findingId } from "./history.ts";
 import { randomUUID } from "node:crypto";
 import {
   privacyPlugin as plugin,
-  reportLimit,
   findingMention,
   matchesFindingReference,
   issueKey,
@@ -364,11 +363,7 @@ export function registerExplanationTools(
     } else {
       const suppressed = pending.suppressed;
       const groups = reviewGroups(await reportFor(pending.source), suppressed);
-      if (
-        !groups.length ||
-        groups.flat().length > reportLimit ||
-        groups.some((g) => g.some((i) => !i.location))
-      )
+      if (!groups.length || groups.some((g) => g.some((i) => !i.location)))
         throw new Error(unavailable);
       selection = { suppressed, groups: groups.map((g) => g.map(issueKey)) };
     }
@@ -398,7 +393,9 @@ export function registerExplanationTools(
       throw new Error("Invalid review");
     const { source, selection, ids: allIds } = session;
     const requested = ids ?? allIds;
-    const indices = requested.map((id) => allIds.indexOf(id));
+    if (requested.length > allIds.length) throw new Error("Invalid selection");
+    const positions = new Map(allIds.map((id, i) => [id, i]));
+    const indices = requested.map((id) => positions.get(id) ?? -1);
     if (new Set(requested).size !== requested.length || indices.includes(-1))
       throw new Error("Invalid selection");
     const groups = indices.map((i) => selection.groups[i]);
@@ -453,13 +450,12 @@ export function registerExplanationTools(
     const [group] = await session.current(signal, report);
     if (offset >= group.length) throw new Error(unavailable);
     const occurrences = [];
-    // The oldest event may have lost neighboring findings to the report cap.
+    // Only the first event of a legacy report may lack neighboring findings.
     let row: Awaited<ReturnType<typeof readEvent>> | undefined;
     for (const issue of group.slice(offset, offset + 5)) {
       if (
         signal?.aborted ||
-        (report.issues.length >= reportLimit &&
-          report.issues[0].seq === issue.seq)
+        (report.legacyTruncated && report.issues[0].seq === issue.seq)
       )
         throw new Error(unavailable);
       if (row?.seq !== issue.seq)

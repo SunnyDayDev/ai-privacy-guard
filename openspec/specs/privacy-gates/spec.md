@@ -93,9 +93,23 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** a collapsed group identifies the linked occurrence during the highlight
 - **AND** a mention outside the current report identifies a historical match or shows an unavailable notice without selecting a different finding
 
-#### Scenario: Preserve chat links across rescans and report rollover
+#### Scenario: Review every finding in a long thread
 
-- **WHEN** a rescan replaces a thread report or newer findings push an occurrence beyond the 200 recent flags
+- **WHEN** a thread accumulates more than 200 findings, even within one event or beyond the size of one BB key-value entry
+- **THEN** the current report keeps every occurrence and inspection failure across updates, reloads and history scans
+- **AND** counts, Active, Suppressed, group actions and Explain all cover the full selection
+- **AND** masked usage can page through every occurrence of a group
+- **AND** the report and location decisions contain no matched values or excerpts
+
+#### Scenario: Upgrade a potentially truncated report
+
+- **WHEN** a report saved by the previous version reached its 200 flag limit
+- **THEN** BB offers a history scan to recover earlier findings and withholds masked usage for the potentially partial first event even after new events arrive
+- **AND** a history scan rebuilds the report from available events and restores normal masking checks
+
+#### Scenario: Preserve chat links across rescans
+
+- **WHEN** a rescan replaces a thread report
 - **THEN** the plugin retains the occurrence UUID, category, event sequence and validated location in the source thread's history
 - **AND** draft, sent and reply mentions can still resolve the original occurrence after a plugin reload, including links issued before history storage was enabled
 - **AND** the history contains no event text, matched values, comparison tags or decisions
@@ -245,7 +259,7 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 
 - **WHEN** a live report adds a match to an expanded group
 - **THEN** the panel keeps the group expanded and updates its count and individual actions
-- **AND** other groups keep their expansion state even when groups move or the oldest match expires
+- **AND** other groups keep their expansion state even when groups move or a rescan removes the oldest match
 
 #### Scenario: Compare matches from separate inspection sessions
 

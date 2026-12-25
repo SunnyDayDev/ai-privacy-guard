@@ -1,10 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import {
-  findingIdSchema,
-  privacyPlugin as plugin,
-  reportLimit,
-} from "./exposure.ts";
+import { findingIdSchema, privacyPlugin as plugin } from "./exposure.ts";
 
 export const unavailable =
   "Review unavailable. Start a new explanation in Privacy.";
@@ -43,16 +39,11 @@ export function registerReviewTools(
     instructions: origin.pluginId === plugin ? replyFormat : undefined,
     skills: ["privacy-filter"],
   }));
-  const markInput = z.array(findingIdSchema).min(1).max(reportLimit);
+  const markInput = z.array(findingIdSchema).min(1);
   const contextInput = z
     .object({
       id: findingIdSchema,
-      offset: z
-        .number()
-        .int()
-        .min(0)
-        .max(reportLimit - 1)
-        .optional(),
+      offset: z.number().int().nonnegative().optional(),
     })
     .strict();
   bb.agents.registerTool({
@@ -110,13 +101,12 @@ export function registerReviewTools(
       if (!command || command === "--help" || command === "-h")
         return { exitCode: 0, stdout: help };
       try {
-        if (!threadId || args.length > reportLimit)
-          throw new Error(unavailable);
+        if (!threadId) throw new Error(unavailable);
         let result: string;
         if (command === "findings" && !args.length)
           result = await list(threadId, signal);
         else if (command === "context" && args.length <= 2) {
-          if (args.length === 2 && !/^(0|[1-9][0-9]{0,2})$/.test(args[1]))
+          if (args.length === 2 && !/^(0|[1-9][0-9]{0,15})$/.test(args[1]))
             throw new Error(unavailable);
           const { id, offset } = contextInput.parse({
             id: args[0],
