@@ -79,7 +79,7 @@ installed. Check each status and review tracked hook files before committing.
 Run `privacy-guard init git` again after updating from v0.3.0 to install
 post-commit and pass destination metadata to pre-push. An old managed
 pre-push hook shows as `outdated` in `privacy-guard status`. In BB use
-**Privacy → Project hooks → Update Git hooks** for the current folder.
+**Privacy · Git → Project hooks → Update Git hooks** for the current folder.
 Review the modified files if your project tracks its Git hooks.
 Retry a blocked push to create a request after upgrading.
 
@@ -100,9 +100,16 @@ for historical content.
 
 ### Review a commit or push
 
-Inspect the indicated line in a trusted editor. Match the blob ID to its
-path with `git ls-tree -r REVISION` using the recorded tree or commit ID
-from `privacy-guard git reviews`. The terminal prompt accepts
+Inspect the recorded snapshot before approving it. Match a blob ID to its
+path with `git ls-tree -r REVISION` using the tree or commit ID from
+`privacy-guard git reviews`. In a private terminal, run
+`privacy-guard git reveal FULL_REQUEST_ID 1` to print the first finding
+of a pending request or unused approval as JSON with its path and surrounding lines.
+Use the full ID and the finding's position in the list, starting at 1.
+**The output can contain multiple secrets and remain in terminal scrollback.**
+Keep it out of agents, transcripts and logs.
+
+The terminal prompt accepts
 `REVIEWED` once. At commit time, enter `REVIEWED PUSH origin/main` to include
 one push to that destination. Replace `origin/main` with your remote and
 branch. Combined approval requires a named remote with one push URL.
@@ -126,15 +133,41 @@ to **approve**. Retry the original operation with the same content,
 branch and parents. A different tree cannot use this permission.
 
 In BB, click **Git · Review commit** or **Git · Review push** under the
-thread title, or open **Privacy**. The current environment's requests
-appear first on either tab. Check the path, expand the finding locations
-and choose **Allow commit** or **Allow push**. Leave the destination
-blank for commit only. Visible panels refresh on focus and every 15 seconds.
+thread title to open the request list in **Privacy · Git**. This also
+collapses **Project hooks** if it was open. Check the worktree path and
+click **Review** beside **Allow commit** or **Allow push**. This opens a
+separate tab listing all findings. Every snippet starts hidden. Click an
+eye to reveal one match and up to two nearby lines on each side. Nearby
+lines can contain other credentials. The header shows how many snippets
+are visible. If any are visible, **Hide all** conceals them. Only then
+does **Show all** become available. **Wrap lines** applies to the whole list.
+
+Git snippets have no timer. Hiding a snippet replaces the entire text
+with a blurred placeholder of the same size. Switching tabs, closing the
+panel or losing focus hides all snippets. Only the list scrolls.
+
+Use **Allow commit** or **Allow push** in the header to approve the request
+and close its review tab. For a combined approval, enter the destination
+in the review tab and choose **Allow commit and push**. A blank destination
+approves only the commit. You can also approve or reject in **Privacy · Git**.
+While an approval is unused, **Review** remains available beside **Revoke**.
+Reopening the findings leaves the approval intact. **Revoke** in the review
+header removes the approval and closes the tab.
+Visible panels refresh on focus and every 15 seconds.
 Use **Refresh Git** to check immediately. BB never runs the commit or push.
 Retry Git in the original client after approval. Use **Reject** or
 **Revoke**, or run `privacy-guard git reject REQUEST_ID`.
 Run `privacy-guard git clear-reviews` to remove all pending and approved
 records in the worktree.
+
+Review uses Git objects even if the working file or index has changed.
+Both inspection and review ignore Git replacement refs when reading changes.
+The panel requires a compatible host CLI and Web Crypto in BB. The host encrypts
+each snippet for the requesting panel. Anyone with equivalent local CLI
+or BB client access can request their own copy. Snippets can be unavailable
+for ambiguous paths, missing objects, a changed commit base, non-UTF-8
+files, blobs over 4 MiB, matches spanning more than 33 lines or snippets
+over 64 KiB. Inspect the recorded revision in a trusted editor in that case.
 
 Each retry rescans the content. Strong blocks and scanner failures cannot
 be approved. The post-commit hook binds a matching staged tree, branch and
@@ -481,11 +514,12 @@ manage projects. You can add the plugin separately with Git on PATH.
 bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.3.0 --plugin ai-privacy-guard
 ```
 
-1. Open **Privacy → Project hooks** in the thread side panel. Check the
+1. Open **Privacy · Git → Project hooks** in the thread side panel. Check the
    environment path, choose an integration and confirm. Only ready environments
    with a folder appear. Installation follows the environment to its host.
-2. Open **Privacy → Review → Scan session history**. An alert below the
-   thread title opens the panel. Select a flag to jump to the original event.
+2. Open **Privacy · Context → Review → Scan session history**. An alert below the
+   thread title opens **Active**, even from **Submissions** or **Suppressed**.
+   Select a flag to jump to the original event.
    Enable **Organize → Rows → Metadata** for sidebar counts.
 3. Turn on automatic checks in the plugin settings when ready. This affects
    all projects on this BB server. Checks start off to avoid locking users
@@ -550,7 +584,7 @@ The plugin cannot determine exactly what a provider saw.
 Drag a finding from **Active** or **Suppressed** onto the highlighted BB
 composer to add an inline mention such as **Model Secret #342**.
 Dropping leaves the message unsent. Click a mention in the draft or sent
-message to open Privacy and briefly highlight the finding in the source
+message to open Privacy · Context and briefly highlight the finding in the source
 thread. A collapsed group stays closed and identifies the linked event.
 Clicking the finding itself still opens the original event.
 When you send, BB resolves the mention from report metadata and gives the
@@ -577,7 +611,7 @@ Normal dispatch settings apply to both drafts, including any edits you make.
 
 #### Plugin submissions and personal exceptions
 
-When a plugin cannot start a conversation, open **Privacy → Submissions**
+When a plugin cannot start a conversation, open **Privacy · Context → Submissions**
 from any thread in the same project. Guard shows recent blocks, inspection
 failures, invalid rule sets and applied exceptions. A rejection can precede
 the first recorded turn. It does not count as an exposure. The server keeps
@@ -705,7 +739,7 @@ The plugin matches the exact text of a recorded user field for two minutes
 in memory. A restart, a split message or rewritten text can require manual
 dismissal. No credential allowlist is kept.
 
-In **Privacy → Review**, **Mark all as not secret (3)** dismisses all three
+In **Privacy · Context → Review**, **Mark all as not secret (3)** dismisses all three
 occurrences in a collapsed group. Expand the group to use **Not a secret**
 on one occurrence. **Dismiss all** applies to the whole active list.
 Hidden findings stay in **Suppressed** without alerts or counts. Use

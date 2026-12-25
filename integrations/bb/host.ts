@@ -1,6 +1,7 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { isAbsolute, join } from "node:path";
 import { realpath, lstat } from "node:fs/promises";
+import { sealSnippet } from "./git-snippet.ts";
 import { gitReviews, hostContract } from "./contract.ts";
 import { execute, hookStatus, states } from "./guard.ts";
 
@@ -11,26 +12,42 @@ async function metadata(path: string) {
   });
 }
 
+async function repository(path: string, listing = false) {
+  if (!isAbsolute(path) || (await realpath(path)) !== path)
+    throw new Error("Invalid environment");
+  // A thread can point at a regular folder. Never pick up a parent repo.
+  const root = await metadata(join(path, ".git"));
+  if (listing) {
+    if (!root) return false;
+    // Idle threads without review state need no subprocess. A gitfile
+    // (linked worktree) always goes through the CLI to resolve its store.
+    if (
+      root.isDirectory() &&
+      !(await metadata(join(path, ".git", "ai-privacy-guard")))
+    )
+      return false;
+  }
+  if (!root || !(root.isDirectory() || root.isFile()))
+    throw new Error("Invalid repository");
+  return true;
+}
+
 export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
+    async gitSnippet({ path, request, number, publicKey }) {
+      await repository(path);
+      const result = await execute(
+        ["git", "reveal", request, String(number)],
+        "",
+        path,
+        5000,
+      );
+      if (result.code !== 0) throw new Error("Snippet unavailable");
+      return sealSnippet(result.body, publicKey);
+    },
     async gitReview({ path, action }) {
-      if (!isAbsolute(path) || (await realpath(path)) !== path)
-        throw new Error("Invalid environment");
-      // A thread can point at a regular folder. Never pick up a parent repo.
-      const root = await metadata(join(path, ".git"));
-      if (action.kind === "list") {
-        if (!root) return [];
-        // Idle threads without review state need no subprocess. A gitfile
-        // (linked worktree) always goes through the CLI to resolve its store.
-        if (
-          root.isDirectory() &&
-          !(await metadata(join(path, ".git", "ai-privacy-guard")))
-        )
-          return [];
-      }
-      if (!root || !(root.isDirectory() || root.isFile()))
-        throw new Error("Invalid repository");
+      if (!(await repository(path, action.kind === "list"))) return [];
       const args =
         action.kind === "list" ? ["reviews"] : [action.kind, action.id];
       if (action.kind === "approve" && action.pushTo)

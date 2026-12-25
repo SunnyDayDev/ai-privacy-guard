@@ -89,14 +89,25 @@ struct State {
 
 impl Record {
     fn identify(&mut self) -> Result<(), ()> {
-        self.id = hash(&(
+        self.id = self.identity()?;
+        Ok(())
+    }
+
+    fn identity(&self) -> Result<String, ()> {
+        // A combined grant adds its destination after the staged request was
+        // identified. Only the resulting push request binds the destination.
+        let target = if self.commit() {
+            None
+        } else {
+            self.target.as_ref()
+        };
+        hash(&(
             &self.revision,
             &self.context,
             &self.binding,
-            &self.target,
+            target,
             &self.findings,
-        ))?;
-        Ok(())
+        ))
     }
 
     fn commit(&self) -> bool {
@@ -207,7 +218,7 @@ impl Batch {
                 if found.is_none_or(|r| !r.approved) {
                     ready = false;
                     eprintln!(
-                        "Privacy Guard requires review. Open Privacy in BB for this worktree, or run privacy-guard git reviews and privacy-guard git approve {:.12}. Retry the same Git command after approval.",
+                        "Privacy Guard requires review. Open Privacy · Git in BB for this worktree, or run privacy-guard git reviews and privacy-guard git approve {:.12}. Retry the same Git command after approval.",
                         req.id
                     );
                     if found.is_none() {
@@ -285,6 +296,25 @@ pub fn post_commit() -> Result<u8, ()> {
             Ok(())
         })?;
     }
+    Ok(0)
+}
+
+/// Resolve a listed request or unused approval. Never accept blob IDs, paths or byte ranges
+/// from the caller, or substitute the current index for a temporary one.
+pub fn reveal(id: &str, number: usize) -> Result<u8, ()> {
+    let state = store::list()?;
+    let mut records = state.reviews.iter().filter(|r| r.id == id);
+    let (Some(r), None) = (records.next(), records.next()) else {
+        return Err(());
+    };
+    if r.identity()? != id
+        || (r.commit() && r.binding.as_ref() != Some(&staged_binding(&r.revision)?))
+    {
+        return Err(());
+    }
+    let mark = r.findings.get(number.checked_sub(1).ok_or(())?).ok_or(())?;
+    let snippet = super::delta::snippet(&r.revision, r.commit(), mark)?;
+    println!("{snippet}");
     Ok(0)
 }
 

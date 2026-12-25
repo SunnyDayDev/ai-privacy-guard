@@ -1,6 +1,8 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   definePluginApp,
+  experimental_useAppPanel,
+  experimental_useTabVisible,
   experimental_useFixedTabTarget,
   useBbNavigate,
   useSdk,
@@ -8,6 +10,13 @@ import {
   useRealtime,
   useSettings,
 } from "@get-bb/plugin-sdk/app";
+import { gitTab, reviewTab, GitReviewPanel } from "./git-preview.tsx";
+import {
+  useInbox,
+  canIncludePush,
+  approvalLabel,
+  approvalError,
+} from "./git-inbox.ts";
 import { modes } from "./policy.ts";
 import {
   startDrag,
@@ -62,53 +71,6 @@ function useReport(threadId: string) {
 }
 type ThreadProps = { threadId: string; environment: { id: string } | null };
 
-function useInbox(id: string | undefined, details: boolean) {
-  const client = useRpc<typeof rpc>();
-  const [data, set] = useState<{ id: string; inbox: Inbox }>();
-  const [failed, fail] = useState(false);
-  const seq = useRef(0);
-  const refresh = useCallback(async () => {
-    if (!id) return;
-    const generation = ++seq.current;
-    try {
-      const inbox = await client.call("gitInbox", { id, details });
-      if (generation !== seq.current) return;
-      set({ id, inbox });
-      fail(false);
-    } catch {
-      if (generation === seq.current) fail(true);
-    }
-  }, [client, id, details]);
-  useRealtime("git-reviews", refresh);
-  useEffect(() => {
-    if (!id) return;
-    void refresh();
-    const update = () => {
-      if (!document.hidden) void refresh();
-    };
-    const timer = window.setInterval(update, 15000);
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      ++seq.current;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [id, refresh]);
-  const replace = (reviews: GitReviews) => {
-    ++seq.current;
-    set((old) =>
-      old && old.id === id ? { ...old, inbox: { ...old.inbox, reviews } } : old,
-    );
-  };
-  return {
-    inbox: data && data.id === id ? data.inbox : undefined,
-    failed,
-    refresh,
-    replace,
-  };
-}
 function Alert({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
     panel = usePrivacyPanel(threadId);
@@ -120,7 +82,10 @@ function Alert({ threadId, environment }: ThreadProps) {
   return (
     <div className="apg">
       {pending.length > 0 && (
-        <button className="alert" onClick={() => panel.openTab({ tab })}>
+        <button
+          className="alert"
+          onClick={() => panel.openTab({ tab: gitTab, target: "requests" })}
+        >
           Git ·{" "}
           {pending.length === 1
             ? "Review " + pending[0].operation
@@ -129,7 +94,10 @@ function Alert({ threadId, environment }: ThreadProps) {
         </button>
       )}
       {summary && (
-        <button className="alert" onClick={() => panel.openTab({ tab })}>
+        <button
+          className="alert"
+          onClick={() => panel.openTab({ tab, target: "active" })}
+        >
           ⚠ Privacy · {summary} →
         </button>
       )}
@@ -140,8 +108,35 @@ type Project = {
   name: string;
   id: string;
   path: string;
-  hooks: Record<string, string> | null;
+  hooks: Inbox["hooks"];
 };
+function GitPanel({ environment }: ThreadProps) {
+  const [projects, showProjects] = useState(!environment);
+  const destination = experimental_useFixedTabTarget(gitTab);
+  const requests = useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (!destination) return;
+    showProjects(false);
+    requests.current?.scrollIntoView?.({ block: "start" });
+    destination.clear();
+  }, [destination]);
+  return (
+    <div className="apg" ref={requests}>
+      {environment && (
+        <CurrentReviews
+          key={environment.id}
+          id={environment.id}
+          openProjects={() => showProjects(true)}
+        />
+      )}
+      <button aria-expanded={projects} onClick={() => showProjects(!projects)}>
+        Project hooks
+      </button>
+      {projects && <Projects currentId={environment?.id} />}
+    </div>
+  );
+}
+
 function CurrentReviews({
   id,
   openProjects,
@@ -149,7 +144,11 @@ function CurrentReviews({
   id: string;
   openProjects: () => void;
 }) {
-  const { inbox, failed, refresh, replace } = useInbox(id, true);
+  const { inbox, failed, refresh, replace } = useInbox(
+    id,
+    true,
+    experimental_useTabVisible(),
+  );
   return (
     <section>
       <div className="line">
@@ -194,7 +193,10 @@ function GitRequests({
 }) {
   const client = useRpc<typeof rpc>();
   const [listed, setRows] = useState<GitReviews>([]);
-  const rows = current ?? listed;
+  const rows = [...(current ?? listed)].sort(
+    (a, b) => Number(a.approved) - Number(b.approved),
+  );
+  const panel = experimental_useAppPanel();
   const [targets, setTargets] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -211,15 +213,14 @@ function GitRequests({
       if (action.kind === "approve")
         setNotice("Retry the same Git command in the original client.");
     } catch {
-      setNotice(
-        "Could not apply this decision. Refresh Git, check the branch and destination, then retry.",
-      );
+      setNotice(approvalError);
     } finally {
       setBusy(false);
     }
   }
   const { id, path } = project;
-  const standalone = !current;
+  const visible = experimental_useTabVisible();
+  const standalone = !current && visible;
   useEffect(() => {
     if (!standalone) return;
     let active = true;
@@ -243,10 +244,7 @@ function GitRequests({
       {notice && <p role="status">{notice}</p>}
       {rows.map((r) => {
         const commit = r.operation === "commit";
-        const canPush =
-          commit &&
-          project.hooks?.["post-commit"] === "installed" &&
-          project.hooks["pre-push"] === "installed";
+        const canPush = canIncludePush(r, project.hooks);
         const pushTo = canPush ? targets[r.id]?.trim() : undefined;
         return (
           <div className="finding" key={r.id}>
@@ -304,13 +302,24 @@ function GitRequests({
                     })
                   }
                 >
-                  {pushTo
-                    ? "Allow commit and push"
-                    : commit
-                      ? "Allow commit"
-                      : "Allow push"}
+                  {approvalLabel(r, pushTo)}
                 </button>
               )}
+              <button
+                disabled={busy}
+                onClick={() => {
+                  if (
+                    !panel.openTab({
+                      tab: reviewTab,
+                      params: { environmentId: id, request: r.id },
+                      title: "Review · " + r.revision.slice(0, 8),
+                    })
+                  )
+                    setNotice("Could not open the review tab. Try again.");
+                }}
+              >
+                Review
+              </button>
               <button
                 disabled={busy}
                 onClick={() => void run({ kind: "reject", id: r.id })}
@@ -480,12 +489,16 @@ function Details({
   const [detail, setDetail] = useState<{ name?: string; match?: Match }>();
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const visible = experimental_useTabVisible();
   const attempt = React.useRef(0);
   const hide = useCallback(() => {
     attempt.current++;
     setBusy(false);
     setDetail((old) => old && { name: old.name });
   }, []);
+  React.useLayoutEffect(() => {
+    if (!visible) hide();
+  }, [visible, hide]);
   useEffect(() => {
     if (!busy && !detail?.match) return;
     const timer = setTimeout(hide, 10000);
@@ -854,13 +867,12 @@ function Panel({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
     { values } = useSettings();
-  const [page, show] = useState<"review" | "projects" | "submissions">(
-      "review",
-    ),
+  const [page, show] = useState<"review" | "submissions">("review"),
     [notice, setNotice] = useState("");
   useRealtime("reports", () => setNotice(""));
   const [suppressed, toggle] = useState(false);
   const destination = experimental_useFixedTabTarget(tab);
+  const contextRoot = useRef<HTMLDivElement>(null);
   const target =
     destination &&
     report?.issues.find(
@@ -870,6 +882,15 @@ function Panel({ threadId, environment }: ThreadProps) {
     if (!destination) return;
     setDraft(undefined);
     show("review");
+    if (destination.target === "active") {
+      toggle(false);
+      setNotice("");
+      if (contextRoot.current) {
+        contextRoot.current.scrollIntoView?.({ block: "start" });
+        destination.clear();
+      }
+      return;
+    }
     if (!report) return;
     if (target) toggle(!!target.suppressed);
     else {
@@ -878,7 +899,7 @@ function Panel({ threadId, environment }: ThreadProps) {
       );
       destination.clear();
     }
-  }, [report, destination, target]);
+  }, [report, destination, target, draft]);
   const active = report?.issues.filter((i) => !i.suppressed) ?? [];
   const hidden = report?.issues.filter((i) => i.suppressed) ?? [];
   const visible = groupIssues(suppressed ? hidden : active);
@@ -900,7 +921,7 @@ function Panel({ threadId, environment }: ThreadProps) {
       />
     );
   return (
-    <div className="apg">
+    <div className="apg" ref={contextRoot}>
       <div className="buttons">
         <button aria-pressed={page === "review"} onClick={() => show("review")}>
           Review
@@ -911,24 +932,9 @@ function Panel({ threadId, environment }: ThreadProps) {
         >
           Submissions
         </button>
-        <button
-          aria-pressed={page === "projects"}
-          onClick={() => show("projects")}
-        >
-          Project hooks
-        </button>
       </div>
-      {environment && (
-        <CurrentReviews
-          key={environment.id}
-          id={environment.id}
-          openProjects={() => show("projects")}
-        />
-      )}
       {page === "submissions" ? (
         <Submissions key={threadId} id={threadId} />
-      ) : page === "projects" ? (
-        <Projects currentId={environment?.id} />
       ) : (
         <section>
           <h3>Possible exposures</h3>
@@ -1068,10 +1074,27 @@ export default definePluginApp((app) => {
   });
   app.slots.experimental_tab({
     ...tab,
-    title: "Privacy",
+    title: "Privacy · Context",
     icon: "Shield",
     component: Panel,
     layout: "padded",
+  });
+  app.slots.experimental_tab({
+    ...gitTab,
+    title: "Privacy · Git",
+    icon: "Shield",
+    component: GitPanel,
+    layout: "padded",
+  });
+  app.slots.experimental_tab({
+    ...reviewTab,
+    title: "Review Git finding",
+    icon: "FileText",
+    component: GitReviewPanel,
+    layout: "flush",
+    run: ({ panel }) => {
+      panel.openTab({ tab: gitTab });
+    },
   });
   app.slots.experimental_tab({
     ...sideChat,

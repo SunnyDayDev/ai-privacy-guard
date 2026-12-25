@@ -14,7 +14,7 @@ export const tab = {
   availability: "fixed",
   experimental_target: {
     validate(value: unknown): value is string {
-      return !!findingThread(value);
+      return value === "active" || !!findingThread(value);
     },
   },
 } as const;

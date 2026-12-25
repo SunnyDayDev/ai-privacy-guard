@@ -50,6 +50,101 @@ class GitReview(unittest.TestCase):
         self.assertEqual(request["findings"][0]["line"], 1)
         return request["id"]
 
+    def test_reveal_uses_reviewed_hunks_and_utf8_without_mutating_review(self):
+        notes = self.repo / "notes"
+        notes.write_text("outside\nold\nabove\nnear\nold\nbelow\nlast\noutside")
+        self.invoke("git", "add", "notes")
+        self.invoke("git", "commit", "-qm", "base")
+        prefix = "пример password="
+        value = "пример" + "1234"
+        notes.write_text("outside\npassword=demoOne\nabove\nnear\n" + prefix +
+                         value + " # sample\nbelow\nlast\noutside")
+        self.invoke("git", "commit", "-qm", "partial", "--only", "notes", fail=True)
+        request, = self.cli("reviews")
+        key = request["id"]
+        notes.write_text("unrelated")
+        self.invoke("git", "add", "notes")
+        store = self.repo / ".git/ai-privacy-guard/reviews.json"
+        before = store.read_bytes()
+        self.assertNotIn(value.encode(), before)
+        snippet = self.cli("reveal", key, "2")
+        self.assertEqual(snippet, dict(path="notes", line=5, before="above\nnear\n" + prefix,
+                                       value=value, after=" # sample\nbelow\nlast"))
+        self.assertEqual(before, store.read_bytes())
+        self.invoke(CLI, "git", "reveal", key, "0", fail=True)
+        self.invoke(CLI, "git", "reveal", key, "3", fail=True)
+        self.invoke("git", "symbolic-ref", "HEAD", "refs/heads/another")
+        self.invoke(CLI, "git", "reveal", key, "2", fail=True)
+
+    def test_reveal_fails_closed_for_changed_locations_and_closed_requests(self):
+        key = self.pending()
+        store = self.repo / ".git/ai-privacy-guard/reviews.json"
+        original = store.read_bytes()
+        state = json.loads(original)
+        state["reviews"][0]["findings"][0]["start"] += 1
+        store.write_text(json.dumps(state))
+        self.invoke(CLI, "git", "reveal", key, "1", fail=True)
+        store.write_bytes(original)
+        self.cli("approve", key)
+        approved = json.loads(store.read_bytes())
+        approved["reviews"][0]["findings"][0]["end"] -= 1
+        store.write_text(json.dumps(approved))
+        self.invoke(CLI, "git", "reveal", key, "1", fail=True)
+        self.cli("reject", key)
+        self.invoke(CLI, "git", "reveal", key, "1", fail=True)
+
+    def test_inspect_approved_commit_and_revoke(self):
+        value = "Demo" + "Only1234"
+        (self.repo / "notes").write_text("token=" + value)
+        self.invoke("git", "add", "notes")
+        self.invoke("git", "commit", "-qm", "test", fail=True)
+        key = self.cli("reviews")[0]["id"]
+        approved = self.cli("approve", key)
+        self.assertEqual(self.cli("reveal", key, "1")["value"], value)
+        self.assertEqual(self.cli("reviews"), approved)
+        self.cli("reject", key)
+        self.invoke(CLI, "git", "reveal", key, "1", fail=True)
+        self.invoke("git", "commit", "-qm", "test", fail=True)
+        self.assertFalse(self.cli("reviews")[0]["approved"])
+
+    def test_inspect_combined_grant_before_and_after_commit(self):
+        value = "Demo" + "Only1234"
+        (self.repo / "notes").write_text("token=" + value)
+        self.invoke("git", "add", "notes")
+        self.invoke("git", "commit", "-qm", "test", fail=True)
+        key = self.cli("reviews")[0]["id"]
+        self.cli("approve", key, "--push-to", "origin/main")
+        self.assertEqual(self.cli("reveal", key, "1")["value"], value)
+        self.invoke("git", "commit", "-qm", "test")
+        self.invoke(CLI, "git", "reveal", key, "1", fail=True)
+        grant, = self.cli("reviews")
+        self.assertEqual(self.cli("reveal", grant["id"], "1")["value"], value)
+        self.invoke("git", "push", "-q", "origin", "main")
+        self.invoke(CLI, "git", "reveal", grant["id"], "1", fail=True)
+
+    def test_reveal_outgoing_commit_ignores_replacement_and_worktree(self):
+        notes = self.repo / "notes"
+        value = "Demo" + "Only1234"
+        notes.write_text("token=" + value)
+        self.invoke("git", "add", "notes")
+        self.invoke("git", "commit", "-qm", "test", fail=True)
+        self.cli("approve", self.cli("reviews")[0]["id"])
+        self.invoke("git", "commit", "-qm", "test")
+        self.invoke("git", "push", "-q", "origin", "main", fail=True)
+        request, = self.cli("reviews")
+        notes.write_text("token=Different456")
+        replacement = self.invoke("git", "hash-object", "-w", "notes").decode()
+        self.invoke("git", "replace", request["findings"][0]["blob"], replacement)
+        self.assertEqual(self.cli("reveal", request["id"], "1")["value"], value)
+
+    def test_reveal_rejects_ambiguous_blob(self):
+        for name in ("notes", "copy"):
+            (self.repo / name).write_text("password=" + "SyntheticCanary\n")
+        self.invoke("git", "add", "notes", "copy")
+        self.invoke("git", "commit", "-qm", "test", fail=True)
+        request, = self.cli("reviews")
+        self.invoke(CLI, "git", "reveal", request["id"], "1", fail=True)
+
     def test_partial_commit_after_temporary_index_is_gone(self):
         notes = self.repo / "notes"
         notes.write_text("before")

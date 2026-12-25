@@ -334,9 +334,53 @@ commits. New content remains subject to hard prohibitions.
 #### Scenario: Review in the active BB environment
 
 - **WHEN** a visible thread's worktree has a pending Git request
-- **THEN** its header links to Privacy and the panel shows the request and its path above the project list or exposure history
+- **THEN** its Git alert opens the dedicated Privacy · Git tab with the current path, requests and access to project hooks
+- **AND** exposure alerts and finding mentions open Privacy · Context with the thread report and access to submissions
+- **AND** neither tab mixes Git requests with the exposure list
 - **AND** a failed approval preserves the request for retry
 - **AND** other environments with the same project name cannot receive the decision
+
+#### Scenario: Follow a chat header alert
+
+- **WHEN** a reviewer clicks a Git or exposure alert in the chat header
+- **THEN** the Git alert brings current requests into view even from Project hooks
+- **AND** the exposure alert selects Review and Active even from Submissions or Suppressed
+- **AND** navigation never reveals a snippet or changes a decision
+
+#### Scenario: Inspect a pending or approved Git finding
+
+- **WHEN** a reviewer explicitly requests a snippet by request ID and finding number
+- **THEN** the CLI uses the recorded tree or outgoing commit to locate the exact UTF-8 match, path and up to two adjacent lines on each side, even after a temporary index disappears
+- **AND** Review opens a separate closable tab listing every finding with numbered lines and highlighted matches
+- **AND** no snippet or path is persisted in tab parameters
+- **AND** listings, stored reviews, logs and plugin RPC contain no plaintext snippet and viewing never changes approval
+- **AND** unavailable, ambiguous, stale or invalid locations fail without showing substitute text
+
+#### Scenario: Control visibility while reviewing multiple Git findings
+
+- **WHEN** a reviewer opens or restores a Git review
+- **THEN** every snippet starts hidden, with a blurred placeholder for the full text including surrounding lines
+- **AND** each eye toggles only its own snippet without a timer or changing the cell size or list position
+- **AND** the fixed header keeps the title, approval, shared line wrapping and visibility controls accessible as the findings scroll
+- **AND** the shared visibility button distinguishes none, some and all shown
+- **AND** if any snippets are visible, Hide all hides them without requesting the others
+- **AND** Show all is available only when all snippets are hidden
+- **AND** hiding, leaving the tab or losing focus clears revealed text and late replies cannot restore it
+
+#### Scenario: Approve inside the Git review tab
+
+- **WHEN** a reviewer allows a pending commit or push in its review tab
+- **THEN** the decision uses the same worktree and request as the Git inbox and closes only that review tab on success
+- **AND** a commit can include a single push to an explicitly entered destination when the required hooks are installed
+- **AND** a failed approval keeps the tab open for retry and never runs Git on the reviewer's behalf
+
+#### Scenario: Revisit an unused Git approval
+
+- **WHEN** a commit, combined commit and push, or push approval is still listed
+- **THEN** Review remains available with the same hidden findings and the approved destination when applicable
+- **AND** opening and revealing a finding does not modify or consume the approval
+- **AND** the reviewer can revoke the approval from the tab without approving it again
+- **AND** a consumed or revoked approval no longer provides access to its snippet
 
 #### Scenario: Commit and one push
 

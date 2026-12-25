@@ -412,6 +412,16 @@ export default function plugin(bb: BbPluginApi) {
         : null;
       return { path, reviews, hooks };
     },
+    async gitSnippet({ id, ...input }, { experimental_caller }) {
+      if (experimental_caller.kind !== "client")
+        throw new Error("Snippet unavailable");
+      const env = await gitEnvironment(id);
+      if (env.path !== input.path) throw new Error("Environment changed");
+      return host.call("gitSnippet", input, {
+        hostId: env.hostId,
+        signal: AbortSignal.timeout(6000),
+      });
+    },
     async gitReview({ id, path, action }) {
       const env = await gitEnvironment(id);
       if (env.path !== path) throw new Error("Environment changed");
