@@ -1,28 +1,33 @@
 schema: spec-driven
+skillsScope: project
 
 context: |
-  Language: en
-  All artifacts must be written in en.
-  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Write all artifacts in English. Follow AGENTS.md and docs/architecture.md.
+  Use openspec/README.md to find affected capabilities and check active changes.
+  Use Finding for an observation, Decision for the policy outcome, inspection
+  for the check and exposure for sensitive content already visible.
+  Keep the public CLI usable without BB. Inspect only data delivered to the
+  boundary. Use synthetic examples and keep raw inputs out of persistent state,
+  logs, errors and process arguments.
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always state what is out of scope
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  proposal:
+    - Identify affected users, observable changes, existing capabilities and exclusions.
+  specs:
+    - Cover the expected outcome and a negative or boundary case for each changed behavior.
+    - For inspection changes, distinguish clean, Finding and incomplete outcomes and specify what may be disclosed.
+  design:
+    - Describe trust boundaries, compatibility and residual risks. Keep policy pure and external access in adapters.
+  tasks:
+    - For policy changes, order work as scenarios, failing synthetic test, implementation, refactoring and verification.
+    - Include relevant README checks and public documentation updates. Test hook installation only in disposable repositories.
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+operations:
+  apply:
+    guidance:
+      - For policy changes, confirm the synthetic regression test fails for the expected reason before implementing the fix.
+      - Verify affected boundaries with synthetic inputs and report any checks skipped.
+  archive:
+    guidance:
+      - Compare each changed scenario with the implementation and test evidence. Flag gaps and residual risks.
+      - Check that the capability specs reflect the intended deltas and run npm run spec:check after synchronization.

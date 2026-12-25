@@ -1,6 +1,7 @@
 # AI Privacy Guard
 
-Read [architecture](docs/architecture.md) and [behavior](openspec/specs/privacy-gates/spec.md).
+Read [architecture](docs/architecture.md) and the [behavior index](openspec/README.md).
+Read the affected specs and check active changes before editing behavior.
 Use English in the repository. Keep the public CLI usable without BB.
 For policy changes, update OpenSpec scenarios first. Write a failing synthetic test,
 then implement, refactor and verify. Keep changes small and focused.
