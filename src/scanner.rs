@@ -260,14 +260,7 @@ fn secure_url_category(text: &str, hit: &Hit) -> Option<&'static str> {
     }
 }
 
-fn worker_findings(
-    scanner: &Scanner,
-    bytes: &[u8],
-    text: &str,
-    model_only: bool,
-    git: bool,
-) -> Result<Vec<Finding>, ()> {
-    let weak = if git { scanner.git.weak } else { Weak::Review };
+fn validated_hits(scanner: &Scanner, bytes: &[u8], text: &str, git: bool) -> Result<Vec<Hit>, ()> {
     let b: Batch = serde_json::from_slice(bytes).map_err(|_| ())?;
     if b.version != 1
         || b.options.as_ref() != scanner.configured(git).map(|w| &w.options)
@@ -283,10 +276,9 @@ fn worker_findings(
     if item.findings.len() > 16000 || item.id != "1" || item.status != "complete" {
         return Err(());
     }
-    let mut out = vec![];
     // Bound repeated work on overlapping spans from an external worker.
     let mut budget = 4 * 1024 * 1024usize;
-    for h in item.findings {
+    for h in &item.findings {
         if h.start >= h.end
             || text.get(h.start..h.end).is_none()
             || !matches!(h.source.as_str(), "model" | "rule")
@@ -296,6 +288,20 @@ fn worker_findings(
             return Err(());
         }
         budget = budget.checked_sub(h.end - h.start).ok_or(())?;
+    }
+    Ok(item.findings)
+}
+
+fn worker_findings(
+    scanner: &Scanner,
+    bytes: &[u8],
+    text: &str,
+    model_only: bool,
+    git: bool,
+) -> Result<Vec<Finding>, ()> {
+    let weak = if git { scanner.git.weak } else { Weak::Review };
+    let mut out = vec![];
+    for h in validated_hits(scanner, bytes, text, git)? {
         // The mail profile intentionally includes all URLs and broad entropy matches.
         // Agent gates enforce credential detections and signed links.
         let category = match h.category.as_str() {
@@ -493,7 +499,35 @@ impl Scanner {
     }
 
     fn worker_scan(&self, text: &str, git: bool, model_only: bool) -> Result<Vec<Finding>, ()> {
-        let mut request = json!({"version":1,"profile":if git{"git"}else{"context"},"mode":"scan","items":[{"id":"1","text":text}]});
+        let response = self.worker_response(text, if git { "git" } else { "context" })?;
+        worker_findings(self, &response, text, model_only, git)
+    }
+
+    pub fn redact(&self, text: &str) -> Result<String, ()> {
+        if text.len() > 512 * 1024 || text.contains('\0') {
+            return Err(());
+        }
+        let mut masks = domain::mask::builtins(text)?;
+        if self.worker.is_some() && !text.is_empty() {
+            let response = self.worker_response(text, "mask")?;
+            for hit in validated_hits(self, &response, text, false)? {
+                if !hit
+                    .rule_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                {
+                    return Err(());
+                }
+                masks.push(domain::mask::Mask::new(hit.start..hit.end, &hit.category)?);
+            }
+        }
+        domain::mask::render(text, masks)
+    }
+
+    fn worker_response(&self, text: &str, profile: &str) -> Result<Vec<u8>, ()> {
+        let git = profile == "git";
+        let mut request =
+            json!({"version":1,"profile":profile,"mode":"scan","items":[{"id":"1","text":text}]});
         let timeout = if git { 170 } else { 6 };
         if let Some(worker) = self.configured(git) {
             request["options"] = json!(worker.options);
@@ -513,14 +547,14 @@ impl Scanner {
         if !matches!(target, Some(Target::Program(_))) {
             let auto = self.autostart() && path == self.daemon_path()?;
             if let Some(answer) = crate::daemon::request(&path, container, auto, &data, timeout)? {
-                return worker_findings(self, &answer, text, model_only, git);
+                return Ok(answer);
             }
         }
         let (code, b) = invoke(&path, &[], data, timeout)?;
         if code != 0 {
             return Err(());
         }
-        worker_findings(self, &b, text, model_only, git)
+        Ok(b)
     }
 
     pub fn rules(&self, text: &str) -> Result<Vec<Finding>, ()> {

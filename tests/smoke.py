@@ -12,7 +12,7 @@ args = parser.parse_args()
 kordon = args.engine == "kordon"
 canary = "SyntheticCanary123"
 profiles = ("git", "context") if kordon else ("mail", "git", "context")
-for profile in profiles:
+for profile in (*profiles, "mask"):
     text = "test " * 1022 + "🔑 Password: " + canary + "\r\n" + "test " * 50
     for mode in ("redact", "scan"):
         req = dict(version=1, mode=mode, profile=profile, items=[dict(id="1", text=text)])

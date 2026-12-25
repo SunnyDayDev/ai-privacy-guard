@@ -63,17 +63,21 @@ def detect(text, model: ModelAdapter, options, model_options, profile):
         index = [i for i, c in enumerate(text) if not INVISIBLE.match(c)]
         for a, b, label, name in rules("".join(text[i] for i in index)):
             add(index[a], index[b-1]+1, label, name, "rule")
-    orders = [m.span() for m in ORDER.finditer(text)]
+    # All selected models support context inference. Masking keeps every
+    # prediction even when scan heuristics would suppress a date or order.
+    masking = profile == "mask"
+    inference = "context" if masking else profile
+    orders = [] if masking else [m.span() for m in ORDER.finditer(text)]
     expanded = None
     prefix = "opf" if model.engine == "privacy-guard-openai" else model.engine
-    for a, b, label in model.spans(text, model_options, profile=profile):
+    for a, b, label in model.spans(text, model_options, profile=inference):
         if (type(a) is not int or type(b) is not int or not 0 <= a < b <= len(text)
                 or label not in MANDATORY | OPTIONAL):
             raise ValueError()
         if label == "ACCOUNT_NUMBER" and any(l <= a and b <= r for l, r in orders):
             continue
         # OPF also marks ordinary schedules and amounts as private dates in Russian.
-        if label == "PRIVATE_DATE" and not PRIVATE.search(text[max(0, a-60):b+40]):
+        if not masking and label == "PRIVATE_DATE" and not PRIVATE.search(text[max(0, a-60):b+40]):
             continue
         if label == "SECRET":
             # Avoid leaking fragments if the classifier marks only part of a token.
@@ -100,13 +104,15 @@ def process(req, model: ModelAdapter | None = None):
     if name != model.engine:
         raise ValueError()
     settings, revision = policy()
+    profile = req["profile"]
+    enabled = {} if profile == "mask" else settings[profile]
     output = []
     for item in req["items"]:
         text = item["text"]
-        hits = detect(text, model, settings[req["profile"]], options, req["profile"])
+        hits = detect(text, model, enabled, options, profile)
         row = dict(id=item["id"], status="complete", findings=hits)
         if req["mode"] == "redact":
-            row["redacted_text"] = render(text, hits)
+            row["redacted_text"] = render(text, hits, profile=profile)
         output.append(row)
     answer = dict(version=1, engine_version=VERSION, policy_version=revision, status="complete", items=output)
     if "options" in req:

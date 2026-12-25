@@ -53,6 +53,7 @@ printf '%s%s' 'password: ' 'synthetic-demo' | privacy-guard scan
 | Entry point | Behavior |
 | --- | --- |
 | `privacy-guard scan` | Read UTF-8 from stdin. Exit 0 for no findings, 1 for review or block, 2 for incomplete inspection. |
+| `privacy-guard redact` | Write [masked text](#mask-text) from stdin. Exit 0 on success or 2 on failure. |
 | Git pre-commit | Check added and replaced lines in the index. A hard finding stops the commit. Ambiguous values require review. |
 | Git pre-push | Check added and replaced lines in each outgoing commit, including intermediate commits. |
 | Codex and Claude Code | Check prompt text, tool input and returned results at three lifecycle events. |
@@ -64,6 +65,36 @@ embedded URL credentials, authorization headers and credential assignments.
 The CLI accepts up to 512 KiB per text. Unsupported binary data, larger
 blobs, submodules, unreadable content and required detector errors stop
 that check. A hook event envelope can contain up to 4 MiB.
+
+### Mask text
+
+Use `privacy-guard redact` (alias `mask`) with UTF-8 stdin. Build the CLI
+from this checkout. For a configured worker, update the host client and
+worker together and restart any running daemon.
+
+```sh
+printf 'Password: synthetic-demo\n' | privacy-guard redact
+# Password: [PASSWORD]
+```
+
+The CLI writes only the resulting text, preserving line endings outside
+matches. Check for exit 0 before using it. Invalid input, an incomplete
+inspection or an unsupported worker profile produces exit 2 with no text
+on stdout. Never fall back to forwarding the original.
+
+The built-in rules mask credentials even without a model. A private key
+header covers the entire key through its matching footer or end of input.
+If you configure a personal `[worker]`, the CLI also uses its rules and
+one selected model. The reference worker enables every available category
+for this command. Kordon predicts generic secrets. OpenAI also recognizes
+personal data and URLs. Shared rules can identify more specific types.
+See the [common placeholder vocabulary](docs/worker.md#masking-vocabulary).
+
+Review the result before sharing. Missed values can remain unchanged.
+Broad matches can remove extra text, including whole URLs, assignment
+names or the rest of a password line. Output may no longer be valid code
+or structured data. Masking ignores inspection exceptions and uses no
+recovery table. It leaves BB dispatch, agent hooks and Git checks unchanged.
 
 ### Git and agent hooks
 

@@ -12,7 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use domain::{Decision, decide};
 use scanner::Scanner;
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
@@ -36,6 +36,9 @@ enum Action {
         #[arg(long, value_enum)]
         detector: Option<Detector>,
     },
+    /// Mask UTF-8 stdin. Write only the resulting text, or exit 2 on failure.
+    #[command(visible_alias = "mask")]
+    Redact,
     /// Add project hooks without overwriting existing policy.
     Init {
         #[arg(value_delimiter = ',', default_value = "git,codex,claude")]
@@ -135,6 +138,15 @@ fn run() -> Result<u8, ()> {
                 "{}",
                 serde_json::to_string(&bb::preview(&input()?)?).map_err(|_| ())?
             );
+            Ok(0)
+        }
+        Action::Redact => {
+            let text = input()?;
+            let masked = Scanner::load()?.redact(&text)?;
+            let mut out = std::io::stdout().lock();
+            out.write_all(masked.as_bytes())
+                .and_then(|_| out.flush())
+                .map_err(|_| ())?;
             Ok(0)
         }
         Action::Scan { detector } => {

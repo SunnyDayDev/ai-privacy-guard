@@ -94,7 +94,7 @@ class Service:
     async def submit(self, req):
         validate(req, host=True)
         future = asyncio.get_running_loop().create_future()
-        priority = {"context": 0, "mail": 1, "git": 2}[req["profile"]]
+        priority = {"context": 0, "mask": 0, "mail": 1, "git": 2}[req["profile"]]
         self.queue.put_nowait((priority, next(self.serial), req, future))
         return await asyncio.wait_for(future, 160 if priority else 6)
 

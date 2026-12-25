@@ -8,9 +8,11 @@ import re
 VERSION = "1.0.0"
 MAX_BYTES = 512 * 1024
 MAX_ITEMS = 512
-OPTIONAL = {"PERSON", "EMAIL", "PHONE", "ADDRESS", "PRIVATE_DATE"}
-MANDATORY = {"PASSWORD", "OTP", "LICENSE_KEY", "TOKEN", "SECURE_URL", "ACCOUNT_NUMBER",
-             "DOCUMENT_ID", "SECRET"}
+# Shared with the Rust CLI. Earlier categories win in the mask profile.
+_categories = json.loads(Path(__file__).with_name("categories.json").read_bytes())
+OPTIONAL = frozenset(_categories["optional"])
+MANDATORY = frozenset(_categories["mandatory"])
+MASK_ORDER = _categories["mandatory"] + _categories["optional"]
 CONTAINER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
 SAFE_ID = re.compile(r"[a-zA-Z0-9_.-]{1,64}")
 
@@ -59,7 +61,7 @@ def validate(req, *, host=False):
         check_options(req["options"])
     if (set(req) != fields or type(req["version"]) is not int
             or req["version"] != 1 or req["mode"] not in ("scan", "redact")
-            or req["profile"] not in ("mail", "git", "context") or not isinstance(req["items"], list)):
+            or req["profile"] not in ("mail", "git", "context", "mask") or not isinstance(req["items"], list)):
         raise ValueError()
     size = 0
     ids = set()
@@ -78,7 +80,7 @@ def failure(reason):
                 status="error", reason=reason, items=[])
 
 
-def render(text, findings):
+def render(text, findings, *, profile=None):
     data = text.encode()
     merged = []
     for hit in sorted(findings, key=lambda x: (x["start"], -x["end"], x["source"] != "rule")):
@@ -91,7 +93,9 @@ def render(text, findings):
             raise ValueError()
         if merged and a < merged[-1][1]:
             merged[-1][1] = max(b, merged[-1][1])
-            if label in MANDATORY and (merged[-1][2] in OPTIONAL or hit["source"] == "rule"):
+            if profile == "mask":
+                merged[-1][2] = min(label, merged[-1][2], key=MASK_ORDER.index)
+            elif label in MANDATORY and (merged[-1][2] in OPTIONAL or hit["source"] == "rule"):
                 merged[-1][2] = label
         else:
             merged.append([a, b, label])
@@ -126,7 +130,7 @@ def verify(req, answer):
                 or not isinstance(result["findings"], list)
                 or any(set(h) != {"start","end","rule_id","source","category"} for h in result["findings"])):
             raise ValueError()
-        masked = render(item["text"], result["findings"])
+        masked = render(item["text"], result["findings"], profile=req["profile"])
         if req["mode"] == "redact":
             if masked != result["redacted_text"]:
                 raise ValueError()

@@ -141,6 +141,12 @@ print(json.dumps(dict(version=1, engine_version="1.0.0", policy_version="0"*16,
         self.config.write_text("[worker]\ncontainer='other'\n")
         self.assert_scan_failed()
 
+    def test_redact_uses_one_selected_model_on_shared_stream(self):
+        for model, expected in (("second", b"[SECRET]"), ("first", b"ordinary")):
+            self.config.write_text(f"daemon=true\n[worker]\ncontainer='vendor'\nmodel='{model}'\n")
+            self.assertEqual(self.command("redact").stdout, expected)
+        self.assertEqual((self.home / "connections").read_text().splitlines(), ["opened"])
+
     def test_decoder_switches_without_restarting(self):
         self.config.write_text("[worker]\ncontainer='vendor'\n")
         self.command("daemon", "start")

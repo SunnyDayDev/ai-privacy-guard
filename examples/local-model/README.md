@@ -31,6 +31,27 @@ for in-process inference, shared rules and masking. A standalone executable
 in another language can implement [Worker API v1](../../docs/worker.md#worker-api-v1)
 directly. Keep secrets out of configuration, process arguments and logs.
 
+With the same configuration, try the masking command.
+
+```sh
+printf 'Я demo_value demo@example.org\n' | HOME="$demo_home" target/release/privacy-guard redact
+# Я [SECRET] [EMAIL]
+```
+
+The adapter supplies the generic secret and a worker rule supplies the
+email. When adapting another classifier, translate its native types to
+the [common vocabulary](../../docs/worker.md#masking-vocabulary) in
+`spans`. For example, a mapping from native labels might look like this
+inside a loop over validated predictions.
+
+```python
+categories = {"api_key": "TOKEN", "user_name": "PERSON", "credential": "SECRET"}
+yield start, end, categories[native_label]
+```
+
+Map only known labels. Unexpected labels should fail inspection so a
+changed model cannot silently remove coverage.
+
 ## Try the same adapter over a socket
 
 Use local Docker Compose with inline Dockerfile support. The example

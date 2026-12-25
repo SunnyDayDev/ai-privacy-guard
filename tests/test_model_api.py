@@ -38,6 +38,22 @@ class Models(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(req, remote)
 
+    def test_mask_keeps_all_categories_across_model_services(self):
+        for name, spans, expected in [
+            ("privacy-guard-openai", [[0, 3, "PERSON"], [4, 7, "PRIVATE_DATE"],
+                                       [14, 20, "ACCOUNT_NUMBER"]], "[PERSON] [PRIVATE_DATE] order [ACCOUNT_NUMBER]"),
+            ("privacy-guard-kordon", [[1, 2, "SECRET"]], "[SECRET] def order 123456"),
+        ]:
+            req = dict(batch(), profile="mask", options=dict(model=name),
+                       items=[dict(id="1", text="abc def order 123456")])
+            reply = dict(version=1, model=name, status="complete", options={}, spans=spans)
+            with patch("model_api.call", return_value=reply) as call:
+                answer = process(req)
+            verify(req, answer)
+            call.assert_called_once()
+            self.assertEqual(call.call_args.args[1]["profile"], "context")
+            self.assertEqual(answer["items"][0]["redacted_text"], expected)
+
     def test_invalid_predictions_and_names_fail(self):
         for name in ("../x", "/tmp/x", "-flag", "", "a"*80):
             with self.assertRaises(ValueError):

@@ -1,3 +1,4 @@
 *
 !*.py
 !policy.json
+!categories.json
