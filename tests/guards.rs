@@ -1313,3 +1313,134 @@ fn disclosure_context_and_program_expressions() {
         Some(1)
     );
 }
+
+#[test]
+fn redact_preserves_unmatched_bytes_and_covers_key_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = concat!(
+        "🔑 password: \"SyntheticCanary\"\r\n",
+        "Bearer ",
+        "SyntheticCanary\n",
+        "-----BEGIN ",
+        "RSA PRIVATE KEY-----\nSyntheticCanary\n-----END RSA PRIVATE KEY-----\r\n",
+        "tail"
+    );
+    let result = run(dir.path(), &["redact"], input);
+    assert!(result.status.success());
+    assert!(result.stderr.is_empty());
+    assert_eq!(
+        result.stdout,
+        "🔑 password: \"[PASSWORD]\"\r\nBearer [TOKEN]\n[TOKEN]\r\ntail".as_bytes()
+    );
+    let partial = run(
+        dir.path(),
+        &["mask"],
+        concat!("-----BEGIN ", "PRIVATE KEY-----\nSyntheticCanary"),
+    );
+    assert_eq!(partial.stdout, b"[TOKEN]");
+    let plain = run(dir.path(), &["redact"], "Привет\r\n");
+    assert_eq!(plain.stdout, "Привет\r\n".as_bytes());
+    for bad in ["a\0b", &"a".repeat(512 * 1024 + 1)] {
+        let out = run(dir.path(), &["redact"], bad);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn redact_combines_one_model_with_rules_and_personal_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".config/ai-privacy-guard");
+    std::fs::create_dir_all(&config).unwrap();
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/local-model/adapter.py");
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[worker]\nprogram='{}'\nmodel='local-demo'\ncase_sensitive=false\n",
+            worker.display()
+        ),
+    )
+    .unwrap();
+    let result = run(
+        dir.path(),
+        &["redact"],
+        "Я demo_value demo@example.org\nPassword: SyntheticCanary\n",
+    );
+    assert!(result.status.success());
+    assert_eq!(
+        result.stdout,
+        "Я [SECRET] [EMAIL]\nPassword: [PASSWORD]\n".as_bytes()
+    );
+    std::fs::write(config.join("config.toml"), "worker='/missing/worker'").unwrap();
+    let result = run(dir.path(), &["redact"], "password: SyntheticCanary");
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+}
+
+#[test]
+fn redact_validates_all_worker_ranges_before_writing() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".config/ai-privacy-guard");
+    std::fs::create_dir_all(&config).unwrap();
+    let worker = dir.path().join("worker");
+    std::fs::write(
+        config.join("config.toml"),
+        format!("worker='{}'\n[ignore]\nregex=['.+']\n", worker.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        &worker,
+        r#"#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+req = json.load(sys.stdin)
+assert req["profile"] == "mask" and req["mode"] == "scan"
+print((Path.home() / "reply").read_text())
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let hit = |category: &str, start: usize, end: usize| {
+        json!({
+            "start":start, "end":end, "category":category, "source":"model", "rule_id":"custom"
+        })
+    };
+    let inspect = |item: Value| {
+        let reply = json!({"version":1,"status":"complete","engine_version":"1.0.0",
+            "policy_version":"0000000000000000","items":[item]});
+        std::fs::write(dir.path().join("reply"), reply.to_string()).unwrap();
+        run(
+            dir.path(),
+            &["redact"],
+            "Я abcdefgh\npassword: SyntheticCanary",
+        )
+    };
+    let mut item = json!({"id":"1","status":"complete","findings":[
+        hit("TOKEN",3,6), hit("PASSWORD",5,8), hit("EMAIL",7,9), hit("PERSON",9,11)
+    ]});
+    for _ in 0..2 {
+        let result = inspect(item.clone());
+        assert!(result.status.success());
+        assert_eq!(
+            result.stdout,
+            "Я [PASSWORD][PERSON]\npassword: [PASSWORD]".as_bytes()
+        );
+        item["findings"].as_array_mut().unwrap().reverse();
+    }
+    for bad in [
+        hit("SECRET", 1, 2),
+        hit("CUSTOM", 3, 5),
+        hit("EMAIL", 0, 999),
+    ] {
+        let mut invalid = item.clone();
+        invalid["findings"][0] = bad;
+        let result = inspect(invalid);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+    }
+    item["redacted_text"] = json!("SyntheticCanary");
+    let result = inspect(item);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(result.stdout.is_empty());
+}

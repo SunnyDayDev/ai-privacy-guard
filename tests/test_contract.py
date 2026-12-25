@@ -23,6 +23,38 @@ def request(*texts, mode="redact", profile="mail"):
 
 
 class Contract(unittest.TestCase):
+    def test_mask_profile_preserves_categories_from_one_context_adapter(self):
+        calls = []
+
+        class ProfileModel(EmptyModel):
+            def spans(self, text, options, *, profile):
+                calls.append(profile)
+                yield 0, 4, "PERSON"
+                yield 5, 9, "SECRET"
+
+        req = request("Иван demo sample@example.org", profile="mask")
+        result = process(req, ProfileModel())
+        verify(req, result)
+        self.assertEqual(calls, ["context"])
+        self.assertEqual(result["items"][0]["redacted_text"], "[PERSON] [SECRET] [EMAIL]")
+        req["profile"] = "context"
+        self.assertEqual(process(req, ProfileModel())["items"][0]["redacted_text"],
+                         "Иван [SECRET] sample@example.org")
+
+    def test_mask_overlap_uses_fixed_priority(self):
+        class Overlap(EmptyModel):
+            def spans(self, text, options, *, profile):
+                yield 0, 3, "TOKEN"
+                yield 2, 5, "PASSWORD"
+                yield 4, 6, "EMAIL"
+                yield 6, 8, "PERSON"
+
+        req = request("abcdefgh", profile="mask")
+        answer = process(req, Overlap())
+        self.assertEqual(answer["items"][0]["redacted_text"], "[PASSWORD][PERSON]")
+        answer["items"][0]["findings"].reverse()
+        verify(req, answer)
+
     def run_request(self, *texts, **kwargs):
         req = request(*texts, **kwargs)
         answer = process(req, EmptyModel())

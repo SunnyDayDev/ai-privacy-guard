@@ -1,4 +1,5 @@
 mod disclosure;
+pub mod mask;
 
 use regex::Regex;
 use serde::Serialize;

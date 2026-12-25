@@ -6,7 +6,7 @@ RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-bina
     python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: \
     transformers==5.27.1 tokenizers==0.23.3 numpy==2.5.5 safetensors==0.8.0
 WORKDIR /app
-COPY --chmod=444 adapters.py bridge.py decoding.py kordon.py model_api.py protocol.py server.py ./
+COPY --chmod=444 categories.json adapters.py bridge.py decoding.py kordon.py model_api.py protocol.py server.py ./
 RUN mkdir -p /models/privacy-guard-kordon && chown 65534:65534 /models/privacy-guard-kordon
 USER 65534:65534
 CMD ["python", "model_api.py", "kordon"]

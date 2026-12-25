@@ -46,6 +46,14 @@ Model API and Worker API ranges use UTF-8 bytes. The internal adapter
 uses character indices. The worker validates spans and applies shared
 rules and masking. The CLI validates the final response before policy.
 
+Explicit CLI redaction uses the worker's `mask` profile in scan mode.
+It needs the original ranges so it can merge built-in findings with worker
+findings before replacing any bytes. Filtering for a Decision would discard
+personal data and apply inspection exceptions. Instead, the CLI renders the
+union directly, using the same [category order](../engine/categories.json)
+as the worker. Adapter-specific labels are translated at the adapter boundary.
+No replacement map is persisted.
+
 Clients use a user-owned socket in `~/.config/ai-privacy-guard/run` with
 no group or other access. A file lock serializes startup. Control requests
 stay available during inference. Only one batch is in flight on the stream,

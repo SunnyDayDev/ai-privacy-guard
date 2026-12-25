@@ -111,7 +111,7 @@ without `container`. The executable path never appears in the payload.
 printf '%s' '{"container":"ai-privacy-guard-filter","version":1,"profile":"context","mode":"scan","items":[{"id":"1","text":"hello"}],"options":{"model":"privacy-guard-openai","decoder":"viterbi"}}' | bin/privacy-filter
 ```
 
-Each request contains a version, profile (`context`, `git` or `mail`),
+Each request contains a version, profile (`context`, `git`, `mail` or `mask`),
 mode (`scan` or `redact`) and items. Use unique opaque IDs of 1–64 ASCII
 letters, digits, dots, underscores or hyphens. Limits are 512 items,
 512 KiB of original UTF-8 in total and 4 MiB of request JSON. CLI scans
@@ -127,7 +127,7 @@ including an empty object. Only legacy calls omit it.
 - Each result item contains `id`, `status` and `findings`. Each finding
   contains `category`, `rule_id`, `source` (`rule` or `model`), `start`
   and `end`. Use half-open UTF-8 byte positions in the original text
-  including CRLF. See [the protocol](../engine/protocol.py) for categories.
+  including CRLF. See [the vocabulary](#masking-vocabulary) for categories.
   The CLI accepts at most 16,000 findings and 4 MiB of response data.
 - Scan mode returns no text. Redact mode adds `redacted_text` to each
   item. The client recomputes masking and rejects mismatches. Do not log
@@ -150,6 +150,36 @@ keeps the existing broader redaction policy.
 ```sh
 printf '%s' '{"version":1,"profile":"mail","mode":"redact","items":[{"id":"1","text":"Example <sample@example.org>"}]}' | bin/privacy-filter
 ```
+
+### Masking vocabulary
+
+The CLI and reference worker share [categories.json](../engine/categories.json).
+The CLI embeds it at build time. Include it alongside `protocol.py` when
+packaging a Python integration. The `mask` profile merges overlapping
+ranges, keeps adjacent matches separate and chooses the first applicable
+label in the following order.
+
+| Priority | Placeholders in descending order |
+| --- | --- |
+| 1 | `[PASSWORD]`, `[OTP]`, `[LICENSE_KEY]`, `[SECURE_URL]`, `[TOKEN]` |
+| 2 | `[DOCUMENT_ID]`, `[ACCOUNT_NUMBER]`, `[SECRET]` |
+| 3 | `[EMAIL]`, `[PHONE]`, `[ADDRESS]`, `[PRIVATE_DATE]`, `[PERSON]` |
+
+Map native labels inside each adapter before returning spans. For example,
+map a known API key class to `TOKEN`, a passcode class to `OTP` and an
+undifferentiated sensitive credential to `SECRET`. Only send the category
+name without brackets. Unknown wire categories fail validation. A model
+can support any subset. Equal labels do not imply equal original values.
+
+`privacy-guard redact` requests `profile: "mask"` and `mode: "scan"` for
+nonempty input when a worker is configured. The reference worker invokes
+the selected adapter once per item with the existing `context` model
+profile. It keeps all categories, including predicted dates and account
+numbers normally filtered by context. The CLI validates the findings
+and renders them together with built-in matches using original UTF-8 bytes.
+An independent worker must support this profile or return an error.
+Direct Worker API callers can use `profile: "mask"` with `mode: "redact"`
+to obtain `redacted_text` from worker findings alone.
 
 ## Model API v1
 
@@ -206,7 +236,7 @@ runs once per request and never uses the daemon.
 
 Legacy clients and matching direct calls can reuse an existing daemon.
 A wrapper must preserve the CLI environment. The queue holds 16 waiting
-requests. Context has priority over mail, then Git. A running request
+requests. Context and mask have priority over mail, then Git. A running request
 finishes first. A timeout, full queue or interrupted transaction produces
 a failure. No caller retries a submitted payload. Status reports the
 bridge connection and does not probe model readiness.

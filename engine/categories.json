@@ -1,0 +1,9 @@
+{
+  "mandatory": [
+    "PASSWORD", "OTP", "LICENSE_KEY", "SECURE_URL", "TOKEN",
+    "DOCUMENT_ID", "ACCOUNT_NUMBER", "SECRET"
+  ],
+  "optional": [
+    "EMAIL", "PHONE", "ADDRESS", "PRIVATE_DATE", "PERSON"
+  ]
+}
