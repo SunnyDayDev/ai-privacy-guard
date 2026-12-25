@@ -1,6 +1,11 @@
 //! Compute added lines from immutable Git objects, never the working tree.
-use super::git;
 use std::collections::BTreeMap;
+
+// Review coordinates must refer to the recorded objects, even when the
+// repository defines replacement refs.
+fn git(args: &[&str]) -> Result<String, ()> {
+    super::git(&[&["--no-replace-objects"][..], args].concat())
+}
 
 pub struct Change {
     pub oid: String,
@@ -72,6 +77,79 @@ pub fn changes(rev: &str, staged: bool) -> Result<BTreeMap<String, Change>, ()> 
 }
 
 type Lines = BTreeMap<usize, String>;
+
+pub fn inspection_text(lines: Lines) -> (String, BTreeMap<usize, usize>) {
+    let mut offsets = BTreeMap::new();
+    let mut text = String::new();
+    let mut previous = 0;
+    for (line, content) in lines {
+        if previous != 0 && line != previous + 1 {
+            text.push('\n');
+        }
+        offsets.insert(text.len(), line);
+        text.push_str(&content);
+        previous = line;
+    }
+    (text, offsets)
+}
+
+pub fn snippet(
+    rev: &str,
+    staged: bool,
+    mark: &super::review::Mark,
+) -> Result<serde_json::Value, ()> {
+    let mut files = changes(rev, staged)?
+        .into_iter()
+        .filter(|(_, file)| file.oid == mark.blob);
+    // A blob alone cannot distinguish multiple paths with different bases.
+    let (Some((path, file)), None) = (files.next(), files.next()) else {
+        return Err(());
+    };
+    let size = git(&["cat-file", "-s", &file.oid])?
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| ())?;
+    if size > 4 * 1024 * 1024 || mark.end > 512 * 1024 || super::prohibited(&path) {
+        return Err(());
+    }
+
+    // Finding offsets address the concatenated additions, not the blob.
+    let (text, offsets) = inspection_text(file.additions()?);
+    let (&offset, &line) = offsets.range(..=mark.start).next_back().ok_or(())?;
+    let value = text.get(mark.start..mark.end).ok_or(())?;
+    let breaks = value.matches('\n').count();
+    if line != mark.line || breaks > 32 {
+        return Err(());
+    }
+    // A synthetic hunk separator is never a location in the original file.
+    for (i, (pos, _)) in value.match_indices('\n').enumerate() {
+        if pos + 1 < value.len() && offsets.get(&(mark.start + pos + 1)) != Some(&(line + i + 1)) {
+            return Err(());
+        }
+    }
+
+    let blob = git(&["cat-file", "blob", &file.oid])?;
+    if blob.len() != size || blob.contains('\0') {
+        return Err(());
+    }
+    let preceding = (line - 1).min(2);
+    let mut rows = blob.split_inclusive('\n').skip(line - 1 - preceding);
+    let mut before: String = rows.by_ref().take(preceding).collect();
+    let body: String = rows.take(1 + breaks + 2).collect();
+    let column = mark.start - offset;
+    let end = column + value.len();
+    if body.get(column..end) != Some(value) || body[..column].contains('\n') {
+        return Err(());
+    }
+    before.push_str(&body[..column]);
+    let after = body[end..].strip_suffix('\n').unwrap_or(&body[end..]);
+    if path.len() > 4096 || before.len() + value.len() + after.len() > 64 * 1024 {
+        return Err(());
+    }
+    Ok(serde_json::json!({
+        "path": path, "line": line, "before": before, "value": value, "after": after
+    }))
+}
 
 impl Change {
     pub fn additions(&self) -> Result<Lines, ()> {

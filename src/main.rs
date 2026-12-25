@@ -66,6 +66,8 @@ enum GitCommand {
     PostCommit,
     /// List requests and unused approvals in this worktree.
     Reviews,
+    /// Print one sensitive snippet as JSON. Use a full listed request ID and a 1-based finding number.
+    Reveal { id: String, number: usize },
     /// Approve one request. Optionally authorize one push of the resulting commit.
     Approve {
         /// Full request ID or a unique prefix of at least 12 characters.
@@ -174,6 +176,7 @@ fn run() -> Result<u8, ()> {
             GitCommand::Staged => git::check(true),
             GitCommand::Push => git::check(false),
             GitCommand::PostCommit => git::review::post_commit(),
+            GitCommand::Reveal { id, number } => git::review::reveal(&id, number),
             GitCommand::Reviews => git::review::command(git::review::Edit::List),
             GitCommand::Approve { id, push_to } => {
                 git::review::command(git::review::Edit::Approve(id, push_to))

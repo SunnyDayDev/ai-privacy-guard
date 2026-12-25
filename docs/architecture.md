@@ -104,6 +104,28 @@ threads. The header and panel query visible environments on focus and
 every 15 seconds. The host skips CLI review queries in ordinary repositories
 that have no review store.
 
+BB separates the thread report and Git inbox into fixed tabs. Header alerts
+target active exposures or pending Git requests even in already mounted tabs.
+Review opens an action tab keyed by environment and request IDs. The tab reloads
+the request or unused approval and hook status from its environment. Restored tabs start
+hidden. The list stores visibility in memory and requests snippets as
+revealed rows enter the viewport. Hidden rows use blurred placeholders
+with no source text. Hiding unmounts the snippet even during an outstanding
+request. The header uses the inbox approval or revocation command and closes the matching
+tab instance after success.
+
+Git snippet requests carry the full request ID and a one-based finding
+number. The CLI verifies the record identity and commit binding, rebuilds
+the additions without replacement refs and checks the selected byte range
+against the unique changed blob. Only an explicit reveal reads surrounding
+lines for display. They never enter inspection. The host returns a compact
+JWE encrypted to a fresh public key from the panel. This keeps plaintext
+out of the RPC payload and review store. The host, client and local account
+remain trusted. The key does not establish human presence.
+
+Inspection leaves unused grants intact. The staged request ID predates
+any combined approval and excludes its optional push destination. The
+resulting push request ID includes the destination and endpoint fingerprint.
 For a combined approval the commit gate consumes the reviewed request and
 records an expected commit. Post-commit verifies the tree, parents and
 branch before carrying approval forward to the resulting commit ID.

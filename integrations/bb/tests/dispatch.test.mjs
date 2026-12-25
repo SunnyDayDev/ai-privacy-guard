@@ -1,6 +1,6 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   realpathSync,
   writeFileSync,
@@ -657,4 +657,71 @@ test("dispatch and audit use trusted local project policy without applying remot
   assert.deepEqual(report.issues, []);
   env.hostId = "remote";
   assert.equal(await dispatch(), "reject");
+});
+
+test("Git snippets travel encrypted from the host and only for the selected worktree", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const { default: entry } = await import("../host.ts");
+  const { experimental_createHostEntryHarness } =
+    await import("@get-bb/plugin-sdk/testing/host");
+  const { readSnippet } = await import("../git-snippet.ts");
+  const path = realpathSync(mkdtempSync(join(home, "snippet-")));
+  const sample = "Example" + "Only1234";
+  execFileSync("git", ["init", "-q"], { cwd: path });
+  writeFileSync(join(path, "notes"), "token=" + sample + "\n");
+  execFileSync("git", ["add", "notes"], { cwd: path });
+  const result = spawnSync(
+    join(home, ".local/bin/privacy-guard"),
+    ["git", "staged"],
+    { cwd: path, detached: true },
+  );
+  assert.equal(result.status, 1);
+  const host = experimental_createHostEntryHarness(entry);
+  t.after(() => host.experimental_dispose());
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    sdk: {
+      environments: {
+        get: async () => ({
+          id: "active",
+          path,
+          status: "ready",
+          hostId: "local",
+        }),
+      },
+    },
+    experimental_callHostRpc: async ({ method, input }) => {
+      const response = await host.experimental_call(method, input);
+      assert.ok(!JSON.stringify(response).includes(sample));
+      return response;
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  plugin(bb);
+  const {
+    reviews: [request],
+  } = await harness.callRpc("gitInbox", { id: "active", details: false });
+  const reveal = (extra) =>
+    readSnippet((publicKey) =>
+      harness.callRpc("gitSnippet", {
+        id: "active",
+        path,
+        request: request.id,
+        number: 1,
+        publicKey,
+        ...extra,
+      }),
+    );
+  assert.equal((await reveal({})).value, sample);
+  await assert.rejects(reveal({ path: "/other" }));
+  await assert.rejects(reveal({ number: 0 }));
+  await assert.rejects(reveal({ start: 0, end: 1 }));
+  assert.equal(harness.experimental_hostRpcCalls.length, 2);
+  assert.ok(
+    !JSON.stringify([
+      harness.experimental_hostRpcCalls,
+      harness.logEntries,
+      harness.realtimeSignals,
+    ]).includes(sample),
+  );
 });

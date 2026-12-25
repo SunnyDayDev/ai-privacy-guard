@@ -176,17 +176,7 @@ pub fn check(staged: bool) -> Result<u8, ()> {
             if lines.is_empty() {
                 continue;
             }
-            let mut offsets = std::collections::BTreeMap::new();
-            let mut text = String::new();
-            let mut previous = 0;
-            for (line, content) in lines {
-                if previous != 0 && line != previous + 1 {
-                    text.push('\n');
-                }
-                offsets.insert(text.len(), line);
-                text.push_str(&content);
-                previous = line;
-            }
+            let (text, offsets) = delta::inspection_text(lines);
             let hits = scanner.scan(&text, true)?;
             let decision = decide(&hits);
             for h in hits.iter().filter(|h| h.decision == decision).take(5) {

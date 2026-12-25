@@ -262,6 +262,15 @@ test("side panel links to the event and drags only a location mention during rev
   try {
     await header.findByText(/1 unique · 1 repeat · 1 failed · scan incomplete/);
     (await header.findByText(/Git · Review commit/)).click();
+    assert.equal(
+      header.inspection.experimental_panelCalls.at(-1).options.tab.id,
+      "git",
+    );
+    header.getByText(/⚠ Privacy/).click();
+    assert.equal(
+      header.inspection.experimental_panelCalls.at(-1).options.tab.id,
+      "privacy",
+    );
   } finally {
     header.unmount();
   }
@@ -284,89 +293,104 @@ test("side panel links to the event and drags only a location mention during rev
   });
   assert.equal(matchInEvent({ ...row, id: "wrong" }, location), undefined);
   assert.equal(matchInEvent(row, { ...location, start: 0 }), undefined);
-  const slot = renderSlot(
-    app.tabs[0],
-    { threadId: "t", environment: { id: "current" } },
-    {
-      settings: { enabled: true },
-      sdk: {
-        threads: {
-          events: {
-            list: async ({ threadId, afterSeq, limit }) => {
-              assert.deepEqual([threadId, afterSeq, limit], ["t", 20, 1]);
-              return [row];
-            },
+  const props = { threadId: "t", environment: { id: "current" } };
+  const services = {
+    settings: { enabled: true },
+    sdk: {
+      threads: {
+        events: {
+          list: async ({ threadId, afterSeq, limit }) => {
+            assert.deepEqual([threadId, afterSeq, limit], ["t", 20, 1]);
+            return [row];
           },
         },
-      },
-      rpc: {
-        gitInbox: ({ id }) => {
-          assert.equal(id, "current");
-          return {
-            path: "/active/demo",
-            reviews: [request],
-            hooks: { "pre-push": "outdated" },
-          };
-        },
-        projects: () => [
-          {
-            id: "local",
-            name: "Local",
-            path: "/demo",
-            hooks: {
-              "pre-commit": "installed",
-              "post-commit": "installed",
-              "pre-push": "installed",
-            },
-          },
-        ],
-        gitReview: ({ id, path, action }) => {
-          if (id === "current") {
-            assert.equal(path, "/active/demo");
-            if (action.kind === "approve") {
-              decisions.push(action);
-              if (decisions.length === 1) throw new Error("failed");
-              return [{ ...request, approved: true }];
-            }
-          }
-          if (action.kind === "list") return [request];
-          decisions.push(action);
-          return [{ ...request, approved: true, target: action.pushTo }];
-        },
-        suppress: (args) => {
-          changes.push(args);
-          return true;
-        },
-        report: () => ({
-          issues: [
-            {
-              seq: 20,
-              kind: "token",
-              group: 0,
-              location: { ...location, eventId: "event20" },
-            },
-            { seq: 21, kind: "credential", group: 0, location },
-            { seq: 17, kind: "password", suppressed: true },
-          ],
-          cursor: 21,
-          incomplete: false,
-        }),
       },
     },
+    rpc: {
+      gitInbox: ({ id }) => {
+        assert.equal(id, "current");
+        return {
+          path: "/active/demo",
+          reviews: [request],
+          hooks: { "pre-push": "outdated" },
+        };
+      },
+      projects: () => [
+        {
+          id: "local",
+          name: "Local",
+          path: "/demo",
+          hooks: {
+            "pre-commit": "installed",
+            "post-commit": "installed",
+            "pre-push": "installed",
+          },
+        },
+      ],
+      gitReview: ({ id, path, action }) => {
+        if (id === "current") {
+          assert.equal(path, "/active/demo");
+          if (action.kind === "approve") {
+            decisions.push(action);
+            if (decisions.length === 1) throw new Error("failed");
+            return [{ ...request, approved: true }];
+          }
+        }
+        if (action.kind === "list") return [request];
+        decisions.push(action);
+        return [{ ...request, approved: true, target: action.pushTo }];
+      },
+      suppress: (args) => {
+        changes.push(args);
+        return true;
+      },
+      report: () => ({
+        issues: [
+          {
+            seq: 20,
+            kind: "token",
+            group: 0,
+            location: { ...location, eventId: "event20" },
+          },
+          { seq: 21, kind: "credential", group: 0, location },
+          { seq: 17, kind: "password", suppressed: true },
+        ],
+        cursor: 21,
+        incomplete: false,
+      }),
+    },
+  };
+  const git = renderSlot(
+    app.tabs.find((tab) => tab.id === "git"),
+    props,
+    services,
   );
-  t.after(() => {
-    slot.unmount();
-  });
-  await slot.findByText("/active/demo");
-  await slot.findByText("Open Project hooks");
-  (await slot.findByText("Allow commit")).click();
-  await slot.findByText(/Could not apply/);
-  (await slot.findByText("Allow commit")).click();
-  await slot.findByText("Revoke");
+  t.after(() => git.unmount());
+  assert.equal(git.queryByText("Possible exposures"), null);
+  await git.findByText("/active/demo");
+  await git.findByText("Open Project hooks");
+  (await git.findByText("Allow commit")).click();
+  await git.findByText(/Could not apply/);
+  (await git.findByText("Allow commit")).click();
+  await git.findByText("Revoke");
   assert.deepEqual(
     decisions.splice(0),
     Array(2).fill({ kind: "approve", id: request.id }),
   );
+  (await git.findByText("Project hooks")).click();
+  await git.findByText("Review commit");
+  fireEvent.change(await git.findByLabelText("Push destination"), {
+    target: { value: "origin/main" },
+  });
+  (await git.findByText("Allow commit and push")).click();
+  await git.findByText(/→ origin\/main/);
+  assert.deepEqual(decisions, [
+    { kind: "approve", id: request.id, pushTo: "origin/main" },
+  ]);
+  git.unmount();
+  const slot = renderSlot(app.tabs[0], props, services);
+  t.after(() => slot.unmount());
+  assert.equal(slot.queryByText("Project hooks"), null);
   (await slot.findByText("credential")).click();
   assert.match(
     JSON.stringify(slot.inspection.navigateCalls),
@@ -486,16 +510,6 @@ test("side panel links to the event and drags only a location mention during rev
     changes.map((r) => r.hidden),
     [true, false],
   );
-  (await slot.findByText("Project hooks")).click();
-  await slot.findByText("Review commit");
-  fireEvent.change(await slot.findByLabelText("Push destination"), {
-    target: { value: "origin/main" },
-  });
-  (await slot.findByText("Allow commit and push")).click();
-  await slot.findByText(/→ origin\/main/);
-  assert.deepEqual(decisions, [
-    { kind: "approve", id: request.id, pushTo: "origin/main" },
-  ]);
 });
 
 test("a compact finding pill highlights its suppressed group without expanding it", async (t) => {
@@ -638,4 +652,348 @@ test("project submissions separate inspection failures from rejected messages", 
   } finally {
     panel.unmount();
   }
+});
+
+async function reviewFixture(t, operation = "commit") {
+  const { app, renderSlot, fireEvent, dom } = await setup(t);
+  const id = "a".repeat(40);
+  const props = { threadId: "t", environment: { id: "current" } };
+  const params = { environmentId: "current", request: id };
+  const detail = app.tabs.find((tab) => tab.id === "git-review");
+  const calls = [],
+    decisions = [],
+    closed = [];
+  const request = {
+    id,
+    revision: "b".repeat(40),
+    operation,
+    approved: false,
+    target: operation === "push" ? "origin/main" : null,
+    findings: [5, 9, 14].map((line) => ({
+      category: "credential",
+      blob: "c".repeat(40),
+      line,
+      start: 5,
+      end: 13,
+    })),
+  };
+  const hooks = { "post-commit": "installed", "pre-push": "installed" };
+  const services = {
+    context: { threadId: "t" },
+    experimental_panel: {
+      openTab: () => true,
+      getTabs: () => ({
+        open: true,
+        selectedKey: "review",
+        tabs: [
+          {
+            key: "other",
+            detail: {
+              kind: "plugin",
+              pluginId: "test-plugin",
+              tab: detail,
+              params: { ...params, environmentId: "other" },
+            },
+          },
+          {
+            key: "review",
+            detail: {
+              kind: "plugin",
+              pluginId: "test-plugin",
+              tab: detail,
+              params,
+            },
+          },
+        ],
+      }),
+      closeTab: (key) => {
+        closed.push(key);
+        return true;
+      },
+    },
+    rpc: {
+      gitInbox: () => ({ path: "/demo", reviews: [request], hooks }),
+      gitReview: (input) => {
+        decisions.push(input);
+        return [{ ...request, approved: true }];
+      },
+      gitSnippet: async ({ id: env, path, request, number, publicKey }) => {
+        calls.push([env, path, request, number]);
+        const { sealSnippet } = await import("../git-snippet.ts");
+        return sealSnippet(
+          {
+            path: "src/example.ts",
+            line: [5, 9, 14][number - 1],
+            before: "first\nпример = ",
+            value: "example" + number,
+            after: ";\nlast",
+          },
+          publicKey,
+        );
+      },
+    },
+  };
+  const git = () =>
+    renderSlot(
+      app.tabs.find((tab) => tab.id === "git"),
+      props,
+      services,
+    );
+  const open = (target = params, extra = {}) =>
+    renderSlot(detail, { ...props, params: target }, { ...services, ...extra });
+  return {
+    git,
+    open,
+    params,
+    calls,
+    decisions,
+    closed,
+    services,
+    fireEvent,
+    dom,
+    request,
+    hooks,
+  };
+}
+
+test("Review lists all findings hidden, with independent eyes, mixed state and common wrapping", async (t) => {
+  const { git, open, params, calls, fireEvent, dom } = await reviewFixture(t);
+  const list = git();
+  fireEvent.click(await list.findByText("Review"));
+  const { options } = list.inspection.experimental_panelCalls.at(-1);
+  assert.equal(options.tab.availability, "action");
+  assert.deepEqual(options.params, params);
+  list.unmount();
+  const slot = open();
+  t.after(() => slot.unmount());
+  const all = await slot.findByRole("button", { name: "Show all" });
+  const eye = (n) => slot.getByRole("button", { name: "Show finding " + n });
+  assert.equal(all.getAttribute("aria-pressed"), "false");
+  assert.equal(slot.container.querySelectorAll(".git-preview").length, 3);
+  assert.deepEqual(calls, []);
+  fireEvent.click(eye(2));
+  const mark = await slot.findByText("example2", { selector: "mark" });
+  assert.equal(mark.parentElement.textContent, "пример = example2;");
+  assert.equal(mark.parentElement.previousElementSibling.textContent, "9");
+  assert.deepEqual(calls, [["current", "/demo", params.request, 2]]);
+  assert.equal(all.getAttribute("aria-pressed"), "mixed");
+  assert.equal(all.getAttribute("aria-label"), "Hide all");
+  fireEvent.click(all);
+  assert.equal(all.getAttribute("aria-pressed"), "false");
+  assert.equal(slot.queryByText("example2"), null);
+  assert.equal(calls.length, 1);
+  fireEvent.click(slot.getByRole("button", { name: "Show all" }));
+  await slot.findByText("example3");
+  await slot.findByText("example1");
+  await slot.findByText("example2");
+  assert.equal(calls.length, 4);
+  assert.equal(all.getAttribute("aria-pressed"), "true");
+  fireEvent.click(slot.getByLabelText("Wrap lines"));
+  assert.equal(slot.container.querySelectorAll(".listing.nowrap").length, 3);
+  fireEvent.click(slot.getByRole("button", { name: "Hide finding 1" }));
+  assert.equal(slot.queryByText("example1"), null);
+  assert.ok(slot.getByText("example2"));
+  assert.equal(all.getAttribute("aria-pressed"), "mixed");
+  fireEvent.click(eye(1));
+  await slot.findByText("example1");
+  fireEvent.click(slot.getByRole("button", { name: "Hide all" }));
+  assert.equal(slot.container.querySelector("mark"), null);
+  assert.equal(slot.queryByText("first"), null);
+  assert.equal(slot.container.querySelectorAll(".git-preview").length, 3);
+  fireEvent.click(eye(3));
+  await slot.findByText("example3");
+  fireEvent(dom.window, new dom.window.Event("blur"));
+  assert.equal(all.getAttribute("aria-pressed"), "false");
+  assert.equal(slot.queryByText("example3"), null);
+  assert.ok(!JSON.stringify(slot.inspection.rpcCalls).includes("example1"));
+});
+
+test("Hidden, stale and restored reviews cannot expose snippets or revive late results", async (t) => {
+  const { open, params, calls, services, fireEvent } = await reviewFixture(t);
+  const { act, waitFor } = await import("@testing-library/react");
+  const hidden = open(params, { tabVisible: false });
+  assert.equal(hidden.inspection.rpcCalls.length, 0);
+  hidden.unmount();
+  for (const p of [
+    { ...params, path: "/other" },
+    { ...params, request: "d".repeat(40) },
+  ]) {
+    const stale = open(p);
+    await stale.findByText(/Review unavailable/);
+    assert.equal(stale.queryByText("Allow commit"), null);
+    stale.unmount();
+  }
+  const load = services.rpc.gitSnippet;
+  let resume;
+  services.rpc.gitSnippet = async (input) => {
+    if (input.number === 2) throw new Error("private diagnostic");
+    const reply = await load(input);
+    return new Promise((resolve) => {
+      resume = () => resolve(reply);
+    });
+  };
+  const slot = open();
+  t.after(() => slot.unmount());
+  fireEvent.click(await slot.findByRole("button", { name: "Show finding 1" }));
+  await waitFor(() => assert.ok(resume));
+  fireEvent.click(slot.getByRole("button", { name: "Hide finding 1" }));
+  await act(async () => resume());
+  assert.equal(slot.queryByText("example1"), null);
+  fireEvent.click(slot.getByRole("button", { name: "Show finding 2" }));
+  await slot.findByText(/Snippet unavailable/);
+  assert.equal(slot.queryByText(/private diagnostic/), null);
+  slot.unmount();
+  const restored = open();
+  await restored.findByRole("button", { name: "Show all" });
+  assert.equal(calls.length, 1);
+  restored.unmount();
+});
+
+for (const mode of ["commit", "push", "commit and push"])
+  test(
+    "Review approves " + mode + " and closes only its own tab",
+    async (t) => {
+      const { open, params, closed, decisions, fireEvent, hooks } =
+        await reviewFixture(t, mode === "push" ? "push" : "commit");
+      if (mode === "commit") delete hooks["post-commit"];
+      const slot = open();
+      t.after(() => slot.unmount());
+      const pushTo = mode === "commit and push" ? "origin/main" : undefined;
+      if (pushTo)
+        fireEvent.change(await slot.findByLabelText("Push destination"), {
+          target: { value: pushTo },
+        });
+      fireEvent.click(await slot.findByText("Allow " + mode));
+      const { waitFor } = await import("@testing-library/react");
+      await waitFor(() => assert.deepEqual(closed, ["review"]));
+      assert.deepEqual(decisions, [
+        {
+          id: "current",
+          path: "/demo",
+          action: {
+            kind: "approve",
+            id: params.request,
+            ...(pushTo ? { pushTo } : {}),
+          },
+        },
+      ]);
+    },
+  );
+
+test("Failed approval remains open for retry", async (t) => {
+  const { open, closed, services, fireEvent } = await reviewFixture(t);
+  services.rpc.gitReview = () => {
+    throw new Error("private diagnostic");
+  };
+  const slot = open();
+  t.after(() => slot.unmount());
+  fireEvent.click(await slot.findByText("Allow commit"));
+  await slot.findByText(/Could not apply/);
+  assert.deepEqual(closed, []);
+  assert.equal(slot.getByText("Allow commit").disabled, false);
+});
+
+test("Header alerts return mounted Privacy tabs to active exposures and Git requests", async (t) => {
+  const { app, renderSlot, fireEvent } = await setup(t);
+  const { createElement, Fragment } = await import("react");
+  const props = { threadId: "t", environment: { id: "current" } };
+  const slot = renderSlot(
+    {
+      component: () =>
+        createElement(
+          Fragment,
+          null,
+          createElement(app.threadHeaderRows[0].component, props),
+          ...app.tabs
+            .filter((tab) => tab.availability === "fixed")
+            .map((tab) =>
+              createElement(tab.component, { ...props, key: tab.id }),
+            ),
+        ),
+    },
+    {},
+    {
+      experimental_panel: { openTab: () => true },
+      rpc: {
+        report: () => ({
+          issues: [{ seq: 2, kind: "token", group: 1 }],
+          cursor: 2,
+          incomplete: false,
+        }),
+        gitInbox: () => ({
+          path: "/demo",
+          reviews: [
+            {
+              id: "a".repeat(40),
+              revision: "b".repeat(40),
+              operation: "commit",
+              approved: false,
+              target: null,
+              findings: [
+                {
+                  category: "token",
+                  line: 1,
+                  blob: "c".repeat(40),
+                  start: 1,
+                  end: 3,
+                },
+              ],
+            },
+          ],
+          hooks: null,
+        }),
+        projects: () => [],
+        submissions: () => ({ project: "demo", entries: [] }),
+      },
+    },
+  );
+  t.after(() => slot.unmount());
+  fireEvent.click(await slot.findByText("Suppressed (0)"));
+  fireEvent.click(slot.getByText("Submissions"));
+  fireEvent.click(slot.getByText("Project hooks"));
+  await slot.findByText("Refresh projects");
+  fireEvent.click(slot.getByText(/Git · Review commit/));
+  assert.equal(
+    slot.getByText("Project hooks").getAttribute("aria-expanded"),
+    "false",
+  );
+  fireEvent.click(slot.getByText(/⚠ Privacy/));
+  assert.equal(
+    slot.getByText("Active (1)").getAttribute("aria-pressed"),
+    "true",
+  );
+  assert.ok(slot.getByText("#2 ↗"));
+});
+
+test("An unused approval can be inspected and revoked from its review", async (t) => {
+  const { git, open, request, params, decisions, closed, fireEvent } =
+    await reviewFixture(t);
+  request.approved = true;
+  request.target = "origin/main";
+  const list = git();
+  t.after(() => list.unmount());
+  await list.findByText("Approved once");
+  fireEvent.click(list.getByText("Review"));
+  const { options } = list.inspection.experimental_panelCalls.at(-1);
+  assert.deepEqual(options.params, params);
+  list.unmount();
+  const slot = open(options.params);
+  t.after(() => slot.unmount());
+  const revoke = await slot.findByText("Revoke");
+  await slot.findByText(/→ origin\/main/);
+  assert.equal(slot.queryByLabelText("Push destination"), null);
+  assert.equal(slot.queryByText(/Allow commit/), null);
+  fireEvent.click(slot.getByRole("button", { name: "Show finding 1" }));
+  await slot.findByText("example1");
+  assert.deepEqual(decisions, []);
+  fireEvent.click(revoke);
+  const { waitFor } = await import("@testing-library/react");
+  await waitFor(() => assert.deepEqual(closed, ["review"]));
+  assert.deepEqual(decisions, [
+    {
+      id: "current",
+      path: "/demo",
+      action: { kind: "reject", id: params.request },
+    },
+  ]);
 });

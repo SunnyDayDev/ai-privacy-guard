@@ -49,7 +49,25 @@ export type GitReviewAction = z.infer<typeof gitReviewAction>;
 const reviewInput = z
   .object({ path: z.string(), action: gitReviewAction })
   .strict();
+const snippetInput = z
+  .object({
+    path: z.string().min(1).max(4096),
+    request: objectId,
+    number: z.number().int().positive().max(8192),
+    publicKey: z
+      .string()
+      .max(256)
+      .regex(
+        /^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----$/,
+      ),
+  })
+  .strict();
+const encryptedSnippet = z
+  .string()
+  .min(1)
+  .max(640 * 1024);
 export const hostContract = defineRpcContract({
+  gitSnippet: { input: snippetInput, output: encryptedSnippet },
   gitReview: { input: reviewInput, output: gitReviews },
   hooks: {
     input: z.object({ path: z.string(), operation }).strict(),
@@ -109,6 +127,10 @@ export const rpc = defineRpcContract({
       project: z.string(),
       entries: z.array(submission).max(64),
     }),
+  },
+  gitSnippet: {
+    input: snippetInput.extend({ id: z.string().min(1).max(128) }),
+    output: encryptedSnippet,
   },
   gitInbox: { input: thread.extend({ details: z.boolean() }), output: inbox },
   gitReview: {

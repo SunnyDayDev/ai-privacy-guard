@@ -210,3 +210,178 @@
   white-space: pre-wrap;
   user-select: text;
 }
+.apg.git-detail {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.apg.git-detail > header,
+.git-status {
+  flex: none;
+  padding: 12px 14px;
+}
+.apg.git-detail > header {
+  display: grid;
+  gap: 10px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  grid-template-columns: minmax(0, 1fr);
+}
+.apg.git-detail > ol {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  flex: 1;
+  scrollbar-gutter: stable;
+}
+.apg .review-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.apg .review-bar button,
+.apg .review-bar label,
+.apg .destination {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.apg .review-bar input {
+  margin: 0;
+}
+.apg .destination input {
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+  background: transparent;
+  padding: 5px 8px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 6px;
+}
+.apg .review-bar .git-allow {
+  font-weight: 600;
+  color: var(--primary-foreground, white);
+  background: var(--primary, #3458b9);
+  border-color: transparent;
+}
+.apg .review-bar .visibility {
+  min-width: 116px;
+}
+.apg .visibility span {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.76;
+  text-align: right;
+}
+.apg .visibility[aria-pressed="mixed"] {
+  border-color: #d79720;
+  background: #d797201a;
+}
+.apg .git-preview {
+  padding: 10px;
+  margin-bottom: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 9px;
+  font-size: 12px;
+}
+.apg .git-preview .review-bar button {
+  padding: 5px 7px;
+}
+.apg .snippet-box {
+  height: 146px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+.apg .revision {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 8px;
+  max-height: 64px;
+  overflow: auto;
+}
+.apg .revision code {
+  margin: 0;
+  min-width: 0;
+  line-height: 21px;
+}
+.apg .snippet-box > code,
+.apg .snippet-mask > code {
+  margin: 0;
+  opacity: 0.76;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  line-height: 21px;
+}
+.apg .snippet-mask {
+  pointer-events: none;
+  user-select: none;
+  filter: blur(5px);
+}
+.apg .snippet-mask i {
+  display: block;
+  height: 9px;
+  margin: 0 12% 13px;
+  width: 40%;
+  border-radius: 3px;
+  background: currentColor;
+  opacity: 0.33;
+}
+.apg .snippet-mask i:first-child {
+  margin-top: 8px;
+  width: 50%;
+}
+.apg .snippet-mask i:nth-child(2) {
+  width: 28%;
+}
+.apg .snippet-mask i:nth-child(3) {
+  width: 60%;
+  background: #d79720;
+  opacity: 0.65;
+}
+.apg .snippet-mask i:last-child {
+  width: 24%;
+}
+.apg .listing {
+  position: relative;
+  overflow: auto;
+  height: 120px;
+  margin-top: 5px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border-radius: 6px;
+}
+.apg .listing > div {
+  display: grid;
+  grid-template-columns: 4em minmax(0, 1fr);
+  border-left: 3px solid transparent;
+}
+.apg .listing .hit {
+  border-color: #d79720;
+  background: #d797201a;
+}
+.apg .listing span {
+  font-family: monospace;
+  text-align: right;
+  padding: 2px 6px;
+  opacity: 0.65;
+  border-right: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  user-select: none;
+}
+.apg .listing code {
+  white-space: pre-wrap;
+  tab-size: 2;
+  margin: 0;
+  padding: 2px 8px;
+}
+.apg .listing.nowrap > div {
+  min-width: max-content;
+}
+.apg .listing.nowrap code {
+  white-space: pre;
+}
