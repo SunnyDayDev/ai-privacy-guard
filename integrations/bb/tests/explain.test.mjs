@@ -5,7 +5,7 @@ import {
   makeMessageDispatchHookContext,
   makePluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk/testing";
-import "./plugin-home.mjs";
+import { rescanAndWait } from "./plugin-home.mjs";
 
 test("Explain scopes masked usage and agent decisions to a fresh side chat", async (t) => {
   const { default: plugin } = await import("../server.ts");
@@ -549,15 +549,7 @@ test("Explain scopes masked usage and agent decisions to a fresh side chat", asy
     id: "e8",
     data: { result: "TOKEN=" + "thirdExample" },
   });
-  const beforeRescan = harness.realtimeSignals.length;
-  assert.equal(await harness.callRpc("rescan", { id }), true);
-  for (
-    let i = 0;
-    i < 500 && harness.realtimeSignals.length === beforeRescan;
-    i++
-  )
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(harness.realtimeSignals.length > beforeRescan);
+  await rescanAndWait(t, harness, id);
   ({ threadId: current, token } = await open());
   assert.equal((await sendAll()).action, "proceed");
   const reordered = JSON.parse(await list()).findings;
@@ -740,14 +732,6 @@ test("usage masking follows inspected bytes when encoding replaces an unpaired s
   assert.equal(usageExcerpt(row, issues[0], issues), "A=[MATCH] B=[SECRET]");
 });
 
-async function rescanAndWait(harness, thread) {
-  const start = harness.realtimeSignals.length;
-  await harness.callRpc("rescan", { id: thread });
-  for (let i = 0; i < 200 && harness.realtimeSignals.length === start; i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.ok(harness.realtimeSignals.length > start);
-}
-
 test("thread history resolves displaced and rescanned mentions without reviving reviews", async (t) => {
   const { default: plugin } = await import("../server.ts");
   const { eventView, locate, issueKey, findingMention, matchInEvent } =
@@ -841,9 +825,9 @@ test("thread history resolves displaced and rescanned mentions without reviving 
   const latestRef = findingMention(id, latest);
   await bb.storage.kv.set("hidden:" + id, [[issueKey(latest), 201]]);
   events = [];
-  await rescanAndWait(harness, id);
+  await rescanAndWait(t, harness, id);
   await bb.storage.kv.set("thread:other", stored);
-  await rescanAndWait(harness, "other");
+  await rescanAndWait(t, harness, "other");
   ({ bb, harness } = await harness.reload(plugin));
   reads = 0;
   assert.deepEqual((await report()).issues, []);
@@ -939,7 +923,7 @@ test("failed history writes keep the previous report and later rescans preserve 
   const report = () => harness.callRpc("report", { id });
   const lookup = (reference) =>
     harness.callRpc("mentionFinding", { reference });
-  const rescan = () => rescanAndWait(harness, id);
+  const rescan = () => rescanAndWait(t, harness, id);
   await seed(original);
   const old = findingMention(id, (await report()).issues[0]);
   assert.notEqual(old.id, legacy.id);

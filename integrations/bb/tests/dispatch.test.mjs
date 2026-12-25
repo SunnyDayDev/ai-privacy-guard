@@ -7,7 +7,7 @@ import {
   createFakePluginHost,
   makeMessageDispatchHookContext,
 } from "@get-bb/plugin-sdk/testing";
-import { home } from "./plugin-home.mjs";
+import { home, rescanAndWait } from "./plugin-home.mjs";
 
 test("plugin rejects a synthetic key, preserves metadata and links the event", async (t) => {
   const { default: plugin } = await import("../server.ts");
@@ -352,11 +352,7 @@ test("one-shot user submission, event scope, dismissal and restore", async (t) =
   await assert.rejects(
     harness.callRpc("suppress", { id, keys: ["stale"], hidden: true }),
   );
-  const before = harness.realtimeSignals.length;
-  await harness.callRpc("rescan", { id });
-  for (let i = 0; i < 200 && harness.realtimeSignals.length === before; i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  assert(harness.realtimeSignals.length > before);
+  await rescanAndWait(t, harness, id);
   assert.deepEqual(
     (await report()).issues.map((i) => !!i.suppressed),
     [true, false, true],
@@ -539,10 +535,7 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
   previous.issues[0].tag = "previous." + previous.issues[0].tag.split(".")[1];
   await bb.storage.kv.set("thread:" + id, previous);
   assert.equal((await counts()).needsRescan, true);
-  const before = harness.realtimeSignals.length;
-  await harness.callRpc("rescan", { id });
-  for (let i = 0; i < 200 && harness.realtimeSignals.length === before; i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
+  await rescanAndWait(t, harness, id);
   assert.deepEqual(await counts(), {
     unique: 3,
     repeats: 1,
@@ -572,11 +565,7 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
     next.map((i) => i.suppressed),
     [true, false],
   );
-  const signals = harness.realtimeSignals.length;
-  await harness.callRpc("rescan", { id });
-  for (let i = 0; i < 200 && harness.realtimeSignals.length === signals; i++)
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  assert(harness.realtimeSignals.length > signals);
+  await rescanAndWait(t, harness, id);
   assert.deepEqual(
     (await review()).issues.filter((i) => i.suppressed).map(issueKey),
     [issueKey(issues[2]), issueKey(next[0])],
