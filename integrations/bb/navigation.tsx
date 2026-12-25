@@ -6,7 +6,8 @@ import {
   useBbContext,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { findingProvider, findingThread } from "./exposure.ts";
+import { findingProvider, parseFindingReference } from "./exposure.ts";
+import { listDestination } from "./explain.ts";
 
 export const tab = {
   id: "privacy",
@@ -14,7 +15,11 @@ export const tab = {
   availability: "fixed",
   experimental_target: {
     validate(value: unknown): value is string {
-      return value === "active" || !!findingThread(value);
+      return (
+        value === "active" ||
+        value === "suppressed" ||
+        !!parseFindingReference(value)
+      );
     },
   },
 } as const;
@@ -56,7 +61,8 @@ export function FindingLinks() {
         return;
       if (!(event.target instanceof Element)) return;
       const pill = event.target.closest('[data-prompt-mention="true"]');
-      if (!pill) return;
+      // Clicks from a native eye are retargeted to its shadow host.
+      if (!pill || event.target.closest("[data-apg-eye]")) return;
       const mention = experimental_readPromptMentionClipboard(pill)?.mention;
       if (
         mention?.kind !== "plugin" ||
@@ -64,9 +70,11 @@ export function FindingLinks() {
         mention.provider !== findingProvider
       )
         return;
-      const target = mention.id;
-      const threadId = findingThread(target);
-      if (!threadId) return;
+      const list = listDestination(mention.id);
+      const finding = parseFindingReference(mention.id);
+      const target = list?.target ?? finding?.reference;
+      const threadId = list?.threadId ?? finding?.thread;
+      if (!threadId || !target) return;
       event.preventDefault();
       event.stopPropagation();
       pending = undefined;

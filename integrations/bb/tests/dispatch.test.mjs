@@ -1,30 +1,14 @@
-import test, { after } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  realpathSync,
-  writeFileSync,
-  mkdtempSync,
-  mkdirSync,
-  symlinkSync,
-  rmSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { realpathSync, writeFileSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
 import {
   createFakePluginHost,
   makeMessageDispatchHookContext,
 } from "@get-bb/plugin-sdk/testing";
-import { register } from "tsx/esm/api";
-register();
-const home = mkdtempSync(join(tmpdir(), "apg-bb-"));
-process.env.HOME = home;
-after(() => rmSync(home, { recursive: true }));
-mkdirSync(join(home, ".local/bin"), { recursive: true });
-symlinkSync(
-  resolve("../../target/debug/privacy-guard"),
-  join(home, ".local/bin/privacy-guard"),
-);
+import { home } from "./plugin-home.mjs";
+
 test("plugin rejects a synthetic key, preserves metadata and links the event", async (t) => {
   const { default: plugin } = await import("../server.ts");
   const fixture = "Test" + "Only123abc";
@@ -91,10 +75,11 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
   const [provider] = harness.registrations.mentionProviders;
   assert.equal(mention.provider, provider.id);
   const { context } = await provider.resolve(mention.id);
-  assert.match(context, /@thread:t#msg=21/);
-  assert.ok(context.includes("byte " + first.location.start));
-  assert.ok(context.includes("[SECRET]"));
+  assert.ok(context.includes(first.uuid));
+  assert.match(context, /privacy_finding_context/);
+  assert.match(context, /bb privacy context/);
   assert.ok(!context.includes("file_path"));
+  assert.ok(!context.includes("@thread:"));
   assert.ok(!context.includes("DB_PASSWORD") && !context.includes(fixture));
   await assert.rejects(provider.resolve(mention.id + "invalid"));
   const prompt = "🔍 @" + mention.label;
@@ -529,6 +514,25 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
   assert.equal(masked.keep({ start: 8, end: 16 }), false);
   assert.equal(masked.keep({ start: 0, end: 16 }), true);
   assert.equal(inspectionView(discussion, []).text, discussion);
+  const legacy = discussion.replace(
+    context,
+    "Privacy Guard flagged [SECRET] in @thread:" +
+      id +
+      "#msg=" +
+      issues[0].seq +
+      ". Discuss this location without retrieving or repeating the value.",
+  );
+  assert.equal(inspectionView(legacy).text.trim(), "Explain [SECRET]");
+  const tampered = discussion.replace(
+    issues[0].uuid,
+    "00000000-0000-5000-8000-000000000000",
+  );
+  assert.equal(inspectionView(tampered).text, tampered);
+  assert.ok(
+    inspectionView(discussion + "\nTOKEN=" + value).text.endsWith(
+      "TOKEN=" + value,
+    ),
+  );
   await add(discussion, true);
   assert.deepEqual(await counts(), beforeMention);
   const previous = await bb.storage.kv.get("thread:" + id);
@@ -552,7 +556,89 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
     latest.location.start,
     Buffer.byteLength("userMessage\n" + prefix),
   );
-  assert.equal((await counts()).repeats, 2);
+  assert.equal(latest.suppressed, true);
+  assert.equal((await counts()).repeats, 1);
+  const review = () => harness.callRpc("report", { id });
+  const restore = (issue) =>
+    harness.callRpc("suppress", {
+      id,
+      keys: [issueKey(issue)],
+      hidden: false,
+    });
+  await restore(latest);
+  await add("TOKEN=" + value + "\nTOKEN=" + other);
+  const next = (await review()).issues.slice(-2);
+  assert.deepEqual(
+    next.map((i) => i.suppressed),
+    [true, false],
+  );
+  const signals = harness.realtimeSignals.length;
+  await harness.callRpc("rescan", { id });
+  for (let i = 0; i < 200 && harness.realtimeSignals.length === signals; i++)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  assert(harness.realtimeSignals.length > signals);
+  assert.deepEqual(
+    (await review()).issues.filter((i) => i.suppressed).map(issueKey),
+    [issueKey(issues[2]), issueKey(next[0])],
+  );
+  await restore(issues[2]);
+  await restore(next[0]);
+  await add("TOKEN=" + value);
+  assert.equal((await review()).issues.at(-1).suppressed, false);
+});
+
+test("legacy dismissals distinguish tool findings from possible one-time messages", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const { issueKey } = await import("../exposure.ts");
+  const rows = [];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    settings: { enabled: true },
+    sdk: {
+      threads: {
+        get: async () => ({ environmentId: null }),
+        events: {
+          list: async ({ afterSeq }) => rows.filter((r) => r.seq > afterSeq),
+        },
+      },
+    },
+  });
+  plugin(bb);
+  t.after(() => harness.lifecycle.dispose());
+  const id = "legacy";
+  const add = async (type, value) => {
+    const seq = rows.length + 1;
+    rows.push({
+      id: "e" + seq,
+      seq,
+      type: "item/completed",
+      data: { type, text: "TOKEN=" + value },
+    });
+    await harness.emitThreadEvent("experimental_thread.events", {
+      thread: { id },
+      sequence: seq,
+    });
+  };
+  const report = async (thread = id) =>
+    (await harness.callRpc("report", { id: thread })).issues;
+  const manual = "tool" + "Example";
+  const once = "message" + "Example";
+  await add("tool", manual);
+  await add("userMessage", once);
+  await bb.storage.kv.set("hidden:" + id, (await report()).map(issueKey));
+  await add("tool", manual);
+  await add("tool", once);
+  assert.deepEqual(
+    (await report()).map((i) => i.suppressed),
+    [true, true, true, false],
+  );
+  await harness.emitThreadEvent("experimental_thread.events", {
+    thread: { id: "other" },
+    sequence: 4,
+  });
+  assert.equal((await report("other")).filter((i) => i.suppressed).length, 0);
+  const stored = JSON.stringify(await bb.storage.kv.get("hidden:" + id));
+  assert.ok(!stored.includes(manual) && !stored.includes(once));
 });
 
 test("old and mixed reports ask for a rescan instead of claiming uniqueness", async () => {

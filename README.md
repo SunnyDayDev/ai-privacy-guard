@@ -547,16 +547,25 @@ BB masks the top-level `providerThreadId` when it is a UUID, preserving
 byte offsets. Identical values in messages or tool data still get inspected.
 It stores a cursor and up to 200 recent flags per thread with categories,
 event identifiers, source labels, positions, matching preset names and keyed comparison tags.
+Before a rescan or eviction, the plugin keeps the occurrence UUID, category
+and event coordinates in a local history for that thread. This history grows
+with distinct locations until the source thread is deleted. It contains no
+matched values or snippets. Historical entries stay out of both review lists,
+counts and agent reviews.
+
 The header separates unique matches from repeats. For example, three
-occurrences of one value show as **1 unique · 2 repeats**. Click **×3**
-in Review to expand the group and inspect or dismiss individual occurrences.
+occurrences of one value show as **1 unique · 2 repeats**.
+Review starts with the earliest retained occurrence of each value. Click
+**Show all (3)** under the first snippet to expand the code area. A divider
+separates occurrences. Each keeps its own location, eye and event link.
+The heading, preset labels and group actions appear once.
 The group stays open as new matches arrive while at least one previous
 occurrence remains in the report.
 Active and suppressed matches are grouped separately. Inspection failures
 have their own count.
 
-**Active** and **Suppressed** show matching built-in preset names under each
-finding, even when those presets are disabled. A label describes the format.
+**Active** and **Suppressed** show matching built-in preset names for each
+group, even when those presets are disabled. A label describes the format.
 It does not change the decision or enable an exception. Use **Scan session
 history** to add labels to older reports after updating the CLI and plugin.
 For the same optional `presets` array in CLI findings, run
@@ -570,11 +579,12 @@ only in memory. Use **Scan session history** to group older reports or to
 compare matches from before and after a plugin restart.
 
 Lines refer to individual text fields within the recorded event.
-Open **Details** for a possible field name and **Reveal for 10s** to see
-a single match. The context button next to **Hide** highlights that occurrence
-on its full line and shows up to two lines above and below in the same field.
-Nearby text may contain other secrets. Toggling context keeps the original
-timer running. **Hide**, loss of focus or expiry hides both views.
+Use the eye to reveal a numbered snippet and the likely field name for
+ten seconds. The snippet highlights the match on its line with up to two
+lines above and below in the same field. Nearby text may contain other
+secrets. Expanding the group leaves the text hidden. **Reveal all for 10s**
+shows the current snippets together. New arrivals stay hidden. Hiding,
+leaving the tab, losing focus or expiry clears the revealed text.
 
 The panel reads the original event in your BB session. Values and context
 stay out of plugin storage and RPC. A missing event or a match spanning
@@ -583,16 +593,20 @@ The plugin cannot determine exactly what a provider saw.
 
 Drag a finding from **Active** or **Suppressed** onto the highlighted BB
 composer to add an inline mention such as **Model Secret #342**.
-Dropping leaves the message unsent. Click a mention in the draft or sent
-message to open Privacy · Context and briefly highlight the finding in the source
+Dropping leaves the message unsent. Click the eye in the draft or sent
+message to reveal just the match for ten seconds. Click again to hide it.
+The value stays out of the draft and the copied mention. Click the label
+to open Privacy · Context and briefly highlight the finding in the source
 thread. A collapsed group stays closed and identifies the linked event.
 Clicking the finding itself still opens the original event.
-When you send, BB resolves the mention from report metadata and gives the
-agent the source thread and event plus the source, line and UTF-8 byte
-position in the inspected event when available.
-This identifies the location even in a different chat. The value and field
-name stay out of the mention even during reveal. If the finding has expired
-from the report, scan history and attach it again.
+Sending gives the agent a UUID and instructions to request masked usage.
+The receiving chat can request excerpts for each referenced group for up
+to 30 minutes. A newer request, a recorded rejection, deletion of either
+thread or a plugin reload ends access sooner. This works across threads.
+Ordinary mentions grant no access to the list or to dismissal tools.
+If a finding has left the report, use the eye in chat. Matches already
+lost before this update can only be recovered if **Scan session history**
+finds them again.
 
 Dispatch and message history inspection replace the rendered finding label
 with `[SECRET]`, preserving byte positions. A reference adds no exposure or
@@ -601,13 +615,60 @@ label requires the BB mention resource or the plugin's formatted context
 block. A plain copy without either is inspected normally. Tool output
 gets no such exception.
 
-**Explain in Side Chat** prepares an editable question with the same reference.
-Sending it opens a separate chat in the side panel. Privacy Guard starts a
-fresh thread because BB's built-in side chat forks the original history,
-which may already contain the value. The new chat can still access its
-selected workspace. An agent with thread access could still read the event
-if asked. Discussing a finding does not remove existing exposures.
-Normal dispatch settings apply to both drafts, including any edits you make.
+**Explain** and **Explain all** open BB's Side Chat, then start the review
+automatically once BB selects the new tab and the chat is ready. If tab
+selection fails, nothing is sent. The plugin waits up to one minute for
+startup. The fork inherits the original conversation, including earlier
+exposures. Both composers keep their drafts. Only the clickable mention
+appears in the sent message. BB adds the question and a request to reply
+in the user's conversation language to the agent-only input.
+
+**Explain** sends a single finding mention and asks what it is, where it
+is used and whether it is a real secret. As with ordinary mentions, the
+agent gets a UUID and instructions to request masked usage. The resolver
+does not reread or attach the value.
+
+**Explain all** sends one **All secrets** mention without an eye. Click it
+to open the corresponding **Active** or **Suppressed** list in the source
+thread. The agent is asked to call `privacy_list_findings` and classify the
+selected groups, excluding inspection failures. The list returns metadata
+only. Each group has a UUID based on its thread and first occurrence.
+Display numbers may change between reviews. A new first occurrence gives
+the group a new UUID.
+
+The agent can call `privacy_finding_context` by UUID for up to five
+usage excerpts per page. Each shows up to two lines on either side
+within the original field. The reviewed occurrence appears as `[MATCH]`.
+Other recorded matches appear as `[SECRET]`, including overlapping matches
+and unquoted repeats of quoted credentials. Undetected sensitive text
+can still reach BB and the provider. BB may retain agent-only instructions
+and tool results. Existing messages and inherited history are unchanged.
+When native tools are missing, use `bb privacy context <uuid> [offset]` in
+the receiving chat and `bb privacy findings` in the review Side Chat.
+
+Review mentions resolve once. Tool access ends after 30 minutes, on plugin
+reload or when either thread is deleted. Start a new review if access expires
+or the selection changes.
+
+Both actions ask for evidence and a distinction between secrets, false
+positives and uncertain findings. The same compact BB mention appears
+in the composer, sent message and agent reply. Its label shows the
+category and event number, such as **Token #42**. In all three places
+the eye reveals the match beside the label for ten seconds. Scroll long
+values horizontally inside the pill. Clicking the label opens the source
+finding. Copying the mention keeps only the reference.
+The eye reads the source event locally without sending the value to the agent.
+Reply links survive dismissals, rescans, report rollover and plugin reloads.
+Reveal still requires the original event. Links do not renew agent access.
+The agent still has its usual workspace access. Opening an explanation
+can generate new alerts.
+
+For **Active**, the agent can propose false positives by UUID using
+`privacy_mark_not_secret` or `bb privacy mark-not-secret <uuid> [<uuid> ...]`.
+Review the proposed groups and choose **Mark as not secret** or **Keep active** in the side
+chat. The tool can only act on unchanged groups from that review for up to
+30 minutes. Reloading the plugin ends the session. A classification can be
+wrong. Rotate real credentials even if the agent marks them as examples.
 
 #### Plugin submissions and personal exceptions
 
@@ -737,15 +798,24 @@ the send button. This allows the current interactive submission through
 this BB plugin only. Other hooks and queued retries still check independently.
 The plugin matches the exact text of a recorded user field for two minutes
 in memory. A restart, a split message or rewritten text can require manual
-dismissal. No credential allowlist is kept.
+dismissal. This one-time action does not suppress later matches.
 
 In **Privacy · Context → Review**, **Mark all as not secret (3)** dismisses all three
-occurrences in a collapsed group. Expand the group to use **Not a secret**
-on one occurrence. **Dismiss all** applies to the whole active list.
+occurrences in the group. Expand the code and open **···** beside an
+occurrence to use **Not a secret** on that occurrence alone. **Dismiss all** applies to the whole active list.
 Hidden findings stay in **Suppressed** without alerts or counts. Use
 **Restore all (3)** for the group or **Restore** for one occurrence.
-Up to 1,000 dismissal keys per thread survive rescans of the same findings.
-New locations or changed categories are reviewed independently.
+While a dismissed value remains in the report, new matches of that value
+in the same thread also go to **Suppressed**, even in a different field or
+source. Existing active occurrences stay active. Restore all suppressed
+occurrences of the value to resume alerts for new matches. This affects
+recorded findings only. Outgoing text still goes through inspection.
+
+Up to 1,000 location decisions per thread survive rescans. After a plugin
+restart, use **Scan session history** to compare across runs. Older hidden
+user messages remain hidden individually because earlier versions stored
+manual dismissals and one-time submissions identically. Restore and dismiss
+them again to include future matches.
 
 ## Optional detectors
 

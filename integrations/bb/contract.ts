@@ -1,4 +1,10 @@
-import { kinds, locationSchema, presetLabels } from "./exposure.ts";
+import {
+  findingIdSchema,
+  reportLimit,
+  kinds,
+  locationSchema,
+  presetLabels,
+} from "./exposure.ts";
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { states } from "./guard.ts";
@@ -75,7 +81,8 @@ export const hostContract = defineRpcContract({
   },
 });
 const issue = z.object({
-  seq: z.number(),
+  uuid: findingIdSchema.optional(),
+  seq: z.number().int().nonnegative(),
   suppressed: z.boolean().optional(),
   generation: z.number().int().nonnegative().optional(),
   group: z.number().int().nonnegative().optional(),
@@ -138,10 +145,30 @@ export const rpc = defineRpcContract({
     output: gitReviews,
   },
   report: { input: thread, output: report },
+  startReview: {
+    input: thread
+      .extend({
+        key: z.string().min(1).max(2048).nullable(),
+        suppressed: z.boolean(),
+      })
+      .strict(),
+    output: z.object({
+      threadId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+      token: z.string().regex(/^[a-f0-9]{32}$/),
+    }),
+  },
+  mentionFinding: {
+    input: z.object({ reference: z.string().min(1).max(256) }).strict(),
+    output: issue.nullable(),
+  },
+  reviewFinding: {
+    input: thread.extend({ findingId: findingIdSchema }).strict(),
+    output: z.object({ source: z.string().min(1).max(128), issue }).nullable(),
+  },
   suppress: {
     input: thread
       .extend({
-        keys: z.array(z.string().max(2048)).min(1).max(200),
+        keys: z.array(z.string().max(2048)).min(1).max(reportLimit),
         hidden: z.boolean(),
       })
       .strict(),

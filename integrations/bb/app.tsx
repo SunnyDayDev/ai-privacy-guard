@@ -10,6 +10,15 @@ import {
   useRealtime,
   useSettings,
 } from "@get-bb/plugin-sdk/app";
+import { proposals } from "./explain.ts";
+import { InlineFinding, NativeFindingEyes } from "./mention-eye.tsx";
+import {
+  Eye,
+  Listing,
+  SnippetMask,
+  readMatch,
+  useRevealTimeout,
+} from "./snippet.tsx";
 import { gitTab, reviewTab, GitReviewPanel } from "./git-preview.tsx";
 import {
   useInbox,
@@ -22,9 +31,7 @@ import {
   startDrag,
   trackFinding,
   FindingDropTarget,
-  ExplanationChat,
-  ExplanationDraft,
-  sideChat,
+  useExplain,
 } from "./chat.tsx";
 import {
   categoryLabel,
@@ -33,7 +40,9 @@ import {
   describeCounts,
   issueKey,
   findingMention,
-  type FindingMention,
+  parseFindingReference,
+  reportLimit,
+  findingIdSchema,
   matchInEvent,
   type Location,
 } from "./exposure.ts";
@@ -439,126 +448,47 @@ function Projects({ currentId }: { currentId?: string }) {
 }
 type Match = NonNullable<ReturnType<typeof matchInEvent>>;
 
-function RevealedMatch({ match, hide }: { match: Match; hide: () => void }) {
-  const [context, setContext] = useState(false);
-  const highlight = useRef<HTMLElement>(null);
-  useEffect(() => {
-    // Wrapped lines can push the match below the visible part of the snippet.
-    const mark = highlight.current;
-    const box = mark?.parentElement;
-    if (mark && box) box.scrollTop = mark.offsetTop - box.clientHeight / 2;
-  }, [context]);
-  return (
-    <>
-      <code
-        key={context ? "context" : "match"}
-        ref={trackFinding}
-        dir="auto"
-        className={context ? "value context" : "value"}
-      >
-        {context ? (
-          <>
-            {match.before}
-            <mark ref={highlight}>{match.value}</mark>
-            {match.after}
-          </>
-        ) : (
-          match.value
-        )}
-      </code>
-      <div className="buttons">
-        <button onClick={hide}>Hide</button>
-        <button aria-expanded={context} onClick={() => setContext(!context)}>
-          {context ? "Скрыть окружение" : "Показать окружение"}
-        </button>
-      </div>
-    </>
-  );
-}
-
-function Details({
+function EventListing({
   threadId,
   seq,
-  location,
+  location: initialLocation,
+  id,
+  hide,
 }: {
   threadId: string;
   seq: number;
   location: Location;
+  id: string;
+  hide: (id: string) => void;
 }) {
   const sdk = useSdk();
-  const [detail, setDetail] = useState<{ name?: string; match?: Match }>();
-  const [error, setError] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const visible = experimental_useTabVisible();
-  const attempt = React.useRef(0);
-  const hide = useCallback(() => {
-    attempt.current++;
-    setBusy(false);
-    setDetail((old) => old && { name: old.name });
-  }, []);
-  React.useLayoutEffect(() => {
-    if (!visible) hide();
-  }, [visible, hide]);
+  // Keyed by location. A live report recreates the same metadata objects.
+  const location = useRef(initialLocation).current;
+  const [match, setMatch] = useState<Match | null>();
+  useRevealTimeout(id, hide);
   useEffect(() => {
-    if (!busy && !detail?.match) return;
-    const timer = setTimeout(hide, 10000);
-    window.addEventListener("blur", hide);
-    document.addEventListener("visibilitychange", hide);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener("blur", hide);
-      document.removeEventListener("visibilitychange", hide);
-    };
-  }, [hide, busy, detail?.match]);
-  async function load(reveal: boolean) {
-    const current = ++attempt.current;
-    setBusy(true);
-    setError(false);
-    try {
-      const [row] = await sdk.threads.events.list({
-        threadId,
-        afterSeq: seq - 1,
-        limit: 1,
-      });
-      if (current !== attempt.current) return;
-      if (row?.threadId !== threadId || row.seq !== seq) throw new Error();
-      const match = matchInEvent(row, location);
-      if (!match) throw new Error();
-      setDetail({ name: match.name, match: reveal ? match : undefined });
-    } catch {
-      if (current === attempt.current) setError(true);
-    } finally {
-      if (current === attempt.current) setBusy(false);
+    let active = true;
+    async function load() {
+      const match = await readMatch(sdk, threadId, seq, location);
+      if (active) setMatch(match);
     }
-  }
+    void load().catch(() => {
+      if (active) setMatch(null);
+    });
+    return () => {
+      active = false;
+    };
+  }, [threadId, sdk, seq, location]);
+  if (match === undefined) return <small role="status">Loading snippet…</small>;
+  if (!match)
+    return (
+      <small role="alert">Match unavailable. Open the original event.</small>
+    );
   return (
-    <>
-      <div className="line">
-        <small>
-          {location.source} · line {location.line}
-        </small>
-        {!detail && (
-          <button disabled={busy} onClick={() => load(false)}>
-            Details
-          </button>
-        )}
-      </div>
-      {detail && (
-        <div className="match">
-          <code>{detail.name || "Unnamed match"}</code>
-          {detail.match ? (
-            <RevealedMatch match={detail.match} hide={hide} />
-          ) : (
-            <button disabled={busy} onClick={() => load(true)}>
-              Reveal for 10s
-            </button>
-          )}
-        </div>
-      )}
-      {error && (
-        <small role="alert">Match unavailable. Open the original event.</small>
-      )}
-    </>
+    <div ref={trackFinding}>
+      <code>{match.name || "Unnamed match"}</code>
+      <Listing line={location.line} {...match} />
+    </div>
   );
 }
 
@@ -581,13 +511,31 @@ function ExposureGroup({
   group: Issue[];
   target?: Issue;
   onLocated: () => void;
-  explain: (reference: FindingMention) => void;
+  explain: () => void;
   change: (keys: string[], hidden: boolean) => void;
 }) {
   const navigate = useBbNavigate();
   const [expanded, toggle] = useState(false);
   const selected = useRef<HTMLButtonElement>(null);
   const collapsed = !expanded && group.length > 1;
+  const visible = experimental_useTabVisible();
+  const [shown, setShown] = useState<Set<string>>(() => new Set());
+  const hide = useCallback((key: string) => {
+    setShown((old) => {
+      const next = new Set(old);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+  const available = group.filter((i) => i.location).map(issueKey);
+  const anyShown = available.some((id) => shown.has(id));
+  React.useLayoutEffect(() => {
+    if (
+      shown.size &&
+      (!visible || [...shown].some((id) => !available.includes(id)))
+    )
+      setShown(new Set(visible ? available.filter((id) => shown.has(id)) : []));
+  }, [visible, group, shown]);
   const [linked, setLinked] = useState<{ seq: number }>();
   useEffect(() => {
     if (!linked) return;
@@ -602,15 +550,30 @@ function ExposureGroup({
     highlightFinding(selected.current);
     onLocated();
   }, [target, collapsed, group, onLocated]);
+  const first = group[0];
+  const presets = [...new Set(group.flatMap((i) => i.presets ?? []))];
   return (
-    <div className="finding">
+    <div className="exposure match">
+      {presets.length > 0 && (
+        <div className="presets" role="group" aria-label="Matching presets">
+          {presets.map((name) => (
+            <span key={name}>{name}</span>
+          ))}
+        </div>
+      )}
       {(collapsed ? group.slice(0, 1) : group).map((issue, index) => {
         const { seq, kind, location, suppressed } = issue;
-        const targets = collapsed ? group : [issue];
+
         const reference = findingMention(threadId, issue);
+        const id = issueKey(issue);
+        const revealed = visible && shown.has(id);
+        const label = revealed
+          ? `Hide occurrence ${index + 1}`
+          : `Reveal occurrence ${index + 1} for 10s`;
         return (
           <div
-            key={issueKey(issue)}
+            key={id}
+            className={index ? "event-match repeat" : "event-match"}
             ref={trackFinding}
             onDragStartCapture={(event) => startDrag(event, reference)}
           >
@@ -621,67 +584,126 @@ function ExposureGroup({
                 draggable={!!reference}
                 title={
                   reference
-                    ? "Drag to mention the location in chat or click to open the event"
+                    ? "Drag to share masked usage in chat or click to open the event"
                     : undefined
                 }
                 onClick={() => navigate.toThread(threadId, { messageSeq: seq })}
               >
-                <b>
-                  {kind === "incomplete"
-                    ? "Inspection failed"
-                    : kind.replaceAll("_", " ")}
-                </b>
+                {index === 0 && (
+                  <b>
+                    {kind === "incomplete"
+                      ? "Inspection failed"
+                      : kind.replaceAll("_", " ")}
+                  </b>
+                )}
+                {location && (
+                  <small>
+                    {location.source} · line {location.line}
+                  </small>
+                )}
                 <span>#{seq} ↗</span>
               </button>
-              {index === 0 && group.length > 1 && (
+              {location && (
                 <button
-                  className="multiplicity"
-                  aria-expanded={expanded}
-                  aria-label={`${expanded ? "Collapse" : "Show"} ${group.length} occurrences`}
-                  onClick={() => toggle(!expanded)}
+                  title={label}
+                  aria-label={label}
+                  aria-pressed={revealed}
+                  onClick={() =>
+                    revealed
+                      ? hide(id)
+                      : setShown((old) => new Set(old).add(id))
+                  }
                 >
-                  ×{group.length}
+                  <Eye state={revealed ? "all" : "none"} />
                 </button>
               )}
+              {expanded && group.length > 1 && (
+                <details>
+                  <summary aria-label={`Actions for occurrence ${index + 1}`}>
+                    ···
+                  </summary>
+                  <button onClick={() => change([id], !suppressed)}>
+                    {reviewAction(issue, 1)}
+                  </button>
+                </details>
+              )}
             </div>
-            {kind !== "incomplete" && issue.presets && (
-              <div
-                className="presets"
-                role="group"
-                aria-label="Matching presets"
-              >
-                {issue.presets.map((name) => (
-                  <span key={name}>{name}</span>
-                ))}
-              </div>
-            )}
             {collapsed && linked && (
               <small className="conflict" role="status">
                 Linked event #{linked.seq}
               </small>
             )}
             {location ? (
-              <Details threadId={threadId} seq={seq} location={location} />
+              <div className="snippet-box">
+                {revealed ? (
+                  <EventListing
+                    key={JSON.stringify(location)}
+                    threadId={threadId}
+                    seq={seq}
+                    location={location}
+                    id={id}
+                    hide={hide}
+                  />
+                ) : (
+                  <SnippetMask label="Hidden match" />
+                )}
+              </div>
             ) : (
               kind !== "incomplete" && (
                 <small>Scan history again for details.</small>
               )
             )}
-            <div className="finding-actions">
-              {reference && (
-                <button onClick={() => explain(reference)}>
-                  Explain in Side Chat
+            {index === 0 && group.length > 1 && (
+              <div className="review-bar">
+                <button
+                  className="multiplicity"
+                  aria-expanded={expanded}
+                  onClick={() => {
+                    if (expanded) setShown(new Set());
+                    toggle(!expanded);
+                  }}
+                >
+                  {expanded ? "Collapse" : "Show all"} ({group.length})
                 </button>
-              )}
-              <button
-                onClick={() => change(targets.map(issueKey), !suppressed)}
-              >
-                {reviewAction(issue, targets.length)}
-              </button>
-            </div>
+                {expanded && available.length > 1 && (
+                  <button
+                    aria-pressed={
+                      anyShown && shown.size !== available.length
+                        ? "mixed"
+                        : anyShown
+                    }
+                    onClick={() => setShown(new Set(anyShown ? [] : available))}
+                  >
+                    <Eye
+                      state={
+                        anyShown
+                          ? shown.size === available.length
+                            ? "all"
+                            : "some"
+                          : "none"
+                      }
+                    />
+                    {anyShown ? "Hide all" : "Reveal all for 10s"}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         );
       })}
+      <div className="finding-actions">
+        {available.length === group.length && first.kind !== "incomplete" && (
+          <button
+            title="Start an explanation in Side chat with conversation history and masked usage."
+            onClick={explain}
+          >
+            Explain
+          </button>
+        )}
+        <button onClick={() => change(group.map(issueKey), !first.suppressed)}>
+          {reviewAction(first, group.length)}
+        </button>
+      </div>
     </div>
   );
 }
@@ -859,31 +881,65 @@ function ScopePicker({ project }: { project: string }) {
   );
 }
 
-function Panel({ threadId, environment }: ThreadProps) {
-  const [draft, setDraft] = useState<{
-    threadId: string;
-    reference: FindingMention;
+// A legacy target may share its start byte with a different current match.
+// Resolve its complete identity before allowing the panel to highlight it.
+function useFindingTarget(reference?: string) {
+  const client = useRpc<typeof rpc>();
+  const [resolved, setResolved] = useState<{
+    reference: string;
+    target: string | null;
   }>();
+  const parsed = parseFindingReference(reference);
+  const source = parsed?.thread;
+  const legacy = parsed && !parsed.uuid;
+  useEffect(() => {
+    if (!legacy || !source || !reference) return;
+    let active = true;
+    void client
+      .call("mentionFinding", { reference })
+      .then((issue) => {
+        if (active)
+          setResolved({
+            reference,
+            target: issue ? (findingMention(source, issue)?.id ?? null) : null,
+          });
+      })
+      .catch(() => {
+        if (active) setResolved({ reference, target: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, legacy, source, reference]);
+  if (!legacy) return reference;
+  return resolved?.reference === reference ? resolved?.target : undefined;
+}
+
+function Panel({ threadId }: ThreadProps) {
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
     { values } = useSettings();
   const [page, show] = useState<"review" | "submissions">("review"),
     [notice, setNotice] = useState("");
+  const explain = useExplain(threadId, setNotice);
   useRealtime("reports", () => setNotice(""));
   const [suppressed, toggle] = useState(false);
   const destination = experimental_useFixedTabTarget(tab);
   const contextRoot = useRef<HTMLDivElement>(null);
-  const target =
-    destination &&
-    report?.issues.find(
-      (issue) => findingMention(threadId, issue)?.id === destination.target,
-    );
+  const targetId = useFindingTarget(destination?.target);
+  const target = targetId
+    ? report?.issues.find(
+        (issue) => findingMention(threadId, issue)?.id === targetId,
+      )
+    : undefined;
   React.useLayoutEffect(() => {
     if (!destination) return;
-    setDraft(undefined);
     show("review");
-    if (destination.target === "active") {
-      toggle(false);
+    if (
+      destination.target === "active" ||
+      destination.target === "suppressed"
+    ) {
+      toggle(destination.target === "suppressed");
       setNotice("");
       if (contextRoot.current) {
         contextRoot.current.scrollIntoView?.({ block: "start" });
@@ -891,19 +947,20 @@ function Panel({ threadId, environment }: ThreadProps) {
       }
       return;
     }
-    if (!report) return;
+    if (!report || targetId === undefined) return;
     if (target) toggle(!!target.suppressed);
     else {
       setNotice(
-        "Finding unavailable. Scan session history to refresh the report.",
+        "Finding unavailable in this report. Use the eye in chat to check the original match.",
       );
       destination.clear();
     }
-  }, [report, destination, target, draft]);
+  }, [report, destination, target, targetId]);
   const active = report?.issues.filter((i) => !i.suppressed) ?? [];
   const hidden = report?.issues.filter((i) => i.suppressed) ?? [];
   const visible = groupIssues(suppressed ? hidden : active);
   const groupKeys = useGroupKeys(visible.groups);
+  const reviewable = visible.groups.filter((g) => g[0].kind !== "incomplete");
   const modeName = (key: string) =>
     modes[String(values?.[key] ?? "configured")];
   const change = (keys: string[], hidden: boolean) => {
@@ -911,15 +968,6 @@ function Panel({ threadId, environment }: ThreadProps) {
       .call("suppress", { id: threadId, keys, hidden })
       .catch(() => setNotice("Report changed. Try again."));
   };
-  if (draft?.threadId === threadId)
-    return (
-      <ExplanationDraft
-        threadId={threadId}
-        environment={environment}
-        reference={draft.reference}
-        back={() => setDraft(undefined)}
-      />
-    );
   return (
     <div className="apg" ref={contextRoot}>
       <div className="buttons">
@@ -941,7 +989,8 @@ function Panel({ threadId, environment }: ThreadProps) {
           {visible.counts.unique > 0 && (
             <p>
               Drag a finding into chat to mention its location or click to open
-              its event.
+              its event. Marking a value as not secret also hides new matches in
+              other fields in this thread.
             </p>
           )}
           <p>
@@ -1003,6 +1052,15 @@ function Panel({ threadId, environment }: ThreadProps) {
             <button aria-pressed={suppressed} onClick={() => toggle(true)}>
               Suppressed ({hidden.length})
             </button>
+            {reviewable.length > 0 && (
+              <button
+                disabled={reviewable.some((g) => g.some((i) => !i.location))}
+                title="Start a review of this list in Side chat with conversation history and masked usage."
+                onClick={() => void explain(suppressed)}
+              >
+                Explain all
+              </button>
+            )}
             {!suppressed && active.length > 1 && (
               <button onClick={() => change(active.map(issueKey), true)}>
                 Dismiss all
@@ -1010,7 +1068,7 @@ function Panel({ threadId, environment }: ThreadProps) {
             )}
           </div>
           {visible.groups.length > 0 && <p>{describeCounts(visible.counts)}</p>}
-          {visible.counts.needsRescan && (
+          {report && groupIssues(report.issues).counts.needsRescan && (
             <p>
               Use Scan session history to compare older matches with new ones.
             </p>
@@ -1023,12 +1081,12 @@ function Panel({ threadId, environment }: ThreadProps) {
               target={target && group.includes(target) ? target : undefined}
               onLocated={() => destination?.clear()}
               change={change}
-              explain={(reference) => setDraft({ threadId, reference })}
+              explain={() => void explain(suppressed, group[0])}
             />
           ))}
           <p>
-            Up to 200 recent flags. Opening an event may reveal the original
-            value. Rotate exposed credentials.
+            Up to {reportLimit} recent flags. Opening an event may reveal the
+            original value. Rotate exposed credentials.
           </p>
         </section>
       )}
@@ -1050,9 +1108,67 @@ function useCounts({ threads }: ExperimentalThreadRowMetadataDataInput) {
   return counts;
 }
 export default definePluginApp((app) => {
+  app.slots.messageDirective({
+    id: "privacy-finding",
+    component: ({ attributes, message }) => {
+      const raw = attributes.id;
+      if (
+        Object.keys(attributes).length !== 1 ||
+        !findingIdSchema.safeParse(raw).success
+      )
+        return null;
+      return (
+        <InlineFinding
+          key={JSON.stringify([message.threadId, message.id, raw])}
+          threadId={message.threadId}
+          findingId={raw}
+        />
+      );
+    },
+  });
+  app.slots.pendingInteraction({
+    id: "confirm-dismissals",
+    component: ({ interaction, submit }) => {
+      const list = proposals.safeParse(interaction.payload);
+      return (
+        <div className="apg">
+          <strong>{interaction.title}</strong>
+          {list.success ? (
+            <ul>
+              {list.data.map((row) => (
+                <li key={row.number}>
+                  Finding {row.number} · {categoryLabel(row.category)} · #
+                  {row.event} · ×{row.count}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>Review unavailable.</p>
+          )}
+          <p>
+            Future matches of these values in the source thread will also be
+            suppressed.
+          </p>
+          <div className="buttons">
+            {list.success && (
+              <button onClick={() => void submit(true)}>
+                Mark as not secret
+              </button>
+            )}
+            <button onClick={() => void submit(false)}>Keep active</button>
+          </div>
+        </div>
+      );
+    },
+  });
   app.slots.experimental_appOverlay({
     id: "finding-links",
-    component: FindingLinks,
+    component: () => (
+      <>
+        <FindingLinks />
+        <NativeFindingEyes />
+      </>
+    ),
   });
   app.composer.customize({
     id: "review",
@@ -1094,16 +1210,6 @@ export default definePluginApp((app) => {
     layout: "flush",
     run: ({ panel }) => {
       panel.openTab({ tab: gitTab });
-    },
-  });
-  app.slots.experimental_tab({
-    ...sideChat,
-    title: "Explain a privacy finding",
-    icon: "SideChat",
-    component: ExplanationChat,
-    layout: "flush",
-    run: ({ panel }) => {
-      panel.openTab({ tab });
     },
   });
   app.slots.experimental_threadHeaderRow({ id: "exposure", component: Alert });
