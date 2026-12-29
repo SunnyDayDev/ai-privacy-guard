@@ -151,6 +151,25 @@ These controls do not establish human identity. See the [security backlog](backl
 Use short decision records here for irreversible design choices. Use OpenSpec
 for externally observable changes and exercise failure cases in tests.
 
+### Codex trust in BB
+
+The CLI checks registration on disk. A separate, user-initiated BB request
+asks the selected host's Codex app-server for `hooks/list` in one canonical
+directory. The server verifies the environment ID, host and path before
+dispatch and again on return. Git polling never starts Codex.
+
+The host runs the query from a neutral directory and bounds the process,
+messages and response. It matches the project source file, event and exact
+synchronous Guard command. Only the three event labels and their trust
+and enabled states or fixed absence and ambiguity labels cross back to BB.
+A failed query discards the snapshot. Commands, hashes, diagnostics and
+other handlers stay on the host. The plugin keeps no persistent trust cache.
+
+The local account and its installed binaries are trusted. A fresh query
+describes that account's configuration. A running provider may have loaded
+different settings. A snapshot cannot establish that an inspection occurred
+or recover a tool result omitted from recorded history.
+
 ### BB exposure review
 
 The report groups equal values within one thread and comparison generation.

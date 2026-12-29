@@ -1697,3 +1697,151 @@ test("An unused approval can be inspected and revoked from its review", async (t
     },
   ]);
 });
+
+const demoProjects = ["first", "second"].map((id) => ({
+  id,
+  hostId: "remote",
+  name: "Demo",
+  path: "/" + id,
+  hooks: { codex: "installed", claude: "missing" },
+}));
+async function projectPanel(t, rpc, services = {}) {
+  const { app, renderSlot } = await setup(t);
+  const slot = renderSlot(
+    app.tabs.find((tab) => tab.id === "git"),
+    { threadId: "thread", environment: null },
+    {
+      pluginId: "ai-privacy-guard",
+      ...services,
+      rpc: { projects: () => demoProjects, ...rpc },
+    },
+  );
+  t.after(() => slot.unmount());
+  const { within } = await import("@testing-library/react");
+  const row = async (path = "/first") =>
+    within((await slot.findByText(path)).closest("article"));
+  return { slot, row };
+}
+
+test("Project hooks distinguishes registration, mixed Codex trust and unavailable snapshots", async (t) => {
+  let checks = 0;
+  const delayed = Promise.withResolvers();
+  const { row, slot } = await projectPanel(t, {
+    codexTrust: async (target) => {
+      assert.deepEqual(target, {
+        id: "first",
+        hostId: "remote",
+        path: "/first",
+      });
+      checks++;
+      if (checks === 2) throw new Error("private diagnostic");
+      if (checks === 4) return delayed.promise;
+      return {
+        UserPromptSubmit: { trust: "trusted", enabled: false },
+        PreToolUse: { trust: "modified", enabled: true },
+        PostToolUse: {
+          trust: checks === 1 ? "untrusted" : "trusted",
+          enabled: true,
+        },
+      };
+    },
+    install: () => demoProjects[0].hooks,
+  });
+  const first = await row(),
+    second = await row("/second");
+  assert.equal(checks, 0);
+  first.getByText("installed");
+  first.getByText("Check trust").click();
+  await first.findByText(/Untrusted · Enabled · Review/);
+  first.getByText(/Modified · Enabled · Review/);
+  first.getByText(/Trusted · Disabled/);
+  second.getByText("Not checked");
+  first.getByText("Refresh trust").click();
+  await first.findByText(/Trust unavailable/);
+  assert.equal(slot.queryByText(/private diagnostic|Untrusted/), null);
+  assert.equal(first.getByText("Install claude").disabled, false);
+  assert.equal(first.getByText("Install git").disabled, false);
+  first.getByText("Retry check").click();
+  await first.findByText("Trusted · Enabled");
+  first.getByText("Install codex").click();
+  (await first.findByText("Confirm codex")).click();
+  await first.findByText("Not checked");
+  first.getByText("Check trust").click();
+  await first.findByText("Checking trust…");
+  slot.getByText("Refresh projects").click();
+  await slot.findByText("Refresh projects");
+  const next = await row();
+  next.getByText("Check trust").click();
+  await next.findByText("Trusted · Enabled");
+  delayed.resolve({ PostToolUse: { trust: "unknown" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  next.getByText("Trusted · Enabled");
+  assert.equal(checks, 5);
+});
+
+test("Open Codex launches once, requests no input and cleans up only a refused new terminal", async (t) => {
+  const pending = Promise.withResolvers();
+  const calls = [],
+    closed = [],
+    opened = [];
+  const { row, slot } = await projectPanel(
+    t,
+    {
+      openCodex: async (target) => {
+        calls.push(target);
+        if (calls.length === 1) return pending.promise;
+        if (calls.length === 2) return "term_refused";
+        throw new Error("private diagnostic");
+      },
+    },
+    {
+      threads: {
+        thread: {
+          status: "ready",
+          thread: {
+            id: "thread",
+            environmentId: null,
+            workEnvironmentIds: ["first"],
+          },
+        },
+      },
+      openTerminal: ({ terminalId }) => {
+        opened.push(terminalId);
+        return terminalId === "term_demo";
+      },
+      sdk: {
+        terminals: {
+          close: async (args) => {
+            closed.push(args);
+            return { status: "exited" };
+          },
+        },
+      },
+    },
+  );
+  const first = await row(),
+    other = await row("/second");
+  assert.equal(other.queryByText("Open Codex"), null);
+  other.getByText(/matching project/);
+  assert.equal(calls.length, 0);
+  const button = first.getByText("Open Codex");
+  first.getByText(/Enter .*\/hooks/);
+  button.click();
+  button.click();
+  pending.resolve("term_demo");
+  const { waitFor } = await import("@testing-library/react");
+  await waitFor(() => assert.deepEqual(opened, ["term_demo"]));
+  assert.deepEqual(calls, [
+    { id: "first", path: "/first", hostId: "remote", threadId: "thread" },
+  ]);
+  first.getByText("Not checked");
+  button.click();
+  await first.findByText(/Could not display/);
+  assert.deepEqual(closed, [{ terminalId: "term_refused", mode: "if-clean" }]);
+  button.click();
+  await first.findByText(/Could not start/);
+  assert.equal(slot.queryByText(/private diagnostic/), null);
+  assert.deepEqual(opened, ["term_demo", "term_refused"]);
+  assert.equal(calls.length, 3);
+  assert.equal(closed.length, 1);
+});

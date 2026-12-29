@@ -3,6 +3,7 @@ import {
   definePluginApp,
   experimental_useAppPanel,
   experimental_useTabVisible,
+  experimental_useThread,
   experimental_useFixedTabTarget,
   useBbNavigate,
   useSdk,
@@ -20,6 +21,7 @@ import {
   useRevealTimeout,
 } from "./snippet.tsx";
 import { gitTab, reviewTab, GitReviewPanel } from "./git-preview.tsx";
+import { CodexHooks } from "./codex-hooks.tsx";
 import {
   useInbox,
   canIncludePush,
@@ -115,10 +117,11 @@ function Alert({ threadId, environment }: ThreadProps) {
 type Project = {
   name: string;
   id: string;
+  hostId: string;
   path: string;
   hooks: Inbox["hooks"];
 };
-function GitPanel({ environment }: ThreadProps) {
+function GitPanel({ environment, threadId }: ThreadProps) {
   const [projects, showProjects] = useState(!environment);
   const destination = experimental_useFixedTabTarget(gitTab);
   const requests = useRef<HTMLDivElement>(null);
@@ -140,7 +143,13 @@ function GitPanel({ environment }: ThreadProps) {
       <button aria-expanded={projects} onClick={() => showProjects(!projects)}>
         Project hooks
       </button>
-      {projects && <Projects currentId={environment?.id} />}
+      {projects && (
+        <Projects
+          key={threadId}
+          threadId={threadId}
+          currentId={environment?.id}
+        />
+      )}
     </div>
   );
 }
@@ -195,7 +204,7 @@ function GitRequests({
   current,
   replace,
 }: {
-  project: Omit<Project, "name">;
+  project: Omit<Project, "name" | "hostId">;
   current?: GitReviews;
   replace?: (rows: GitReviews) => void;
 }) {
@@ -341,14 +350,24 @@ function GitRequests({
     </>
   );
 }
-function Projects({ currentId }: { currentId?: string }) {
+function Projects({
+  currentId,
+  threadId,
+}: {
+  currentId?: string;
+  threadId: string;
+}) {
+  const { thread } = experimental_useThread(threadId);
   const client = useRpc<typeof rpc>();
+  const [generation, invalidate] = useState(0);
   const [choice, choose] = useState("");
   const [rows, set] = useState<Project[]>([]),
     [busy, lock] = useState(true),
     [error, fail] = useState(false);
   const load = useCallback(() => {
     lock(true);
+    invalidate((n) => n + 1);
+    choose("");
     fail(false);
     client
       .call("projects")
@@ -358,6 +377,7 @@ function Projects({ currentId }: { currentId?: string }) {
   }, [client]);
   useEffect(load, [load]);
   async function install(p: Project, operation: "codex" | "claude" | "git") {
+    invalidate((n) => n + 1);
     choose("");
     lock(true);
     fail(false);
@@ -403,6 +423,23 @@ function Projects({ currentId }: { currentId?: string }) {
                     <span className={v}>{v}</span>
                   </div>
                 ))}
+                {!busy && p.hooks.codex && (
+                  <CodexHooks
+                    key={JSON.stringify([
+                      generation,
+                      p.hostId,
+                      p.path,
+                      p.hooks.codex,
+                    ])}
+                    project={p}
+                    threadId={
+                      p.id === currentId ||
+                      thread?.workEnvironmentIds.includes(p.id)
+                        ? threadId
+                        : undefined
+                    }
+                  />
+                )}
                 <div className="buttons">
                   {(["codex", "claude", "git"] as const).map((key) => (
                     <button
@@ -439,8 +476,8 @@ function Projects({ currentId }: { currentId?: string }) {
           </article>
         ))}
       <p>
-        Ready environments only. Installed means registered on disk. Check trust
-        in each agent.
+        Ready environments only. Installed means registered on disk. Review
+        Claude hooks in Claude Code.
       </p>
     </section>
   );

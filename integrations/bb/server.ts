@@ -507,7 +507,97 @@ export default function plugin(bb: BbPluginApi) {
       throw new Error("Environment unavailable");
     return { path: env.path, hostId: env.hostId };
   }
+  async function selectedProject({
+    id,
+    path,
+    hostId,
+  }: {
+    id: string;
+    path: string;
+    hostId: string;
+  }) {
+    const env = await gitEnvironment(id);
+    if (env.path !== path || env.hostId !== hostId)
+      throw new Error("Environment changed");
+    return env;
+  }
   bb.rpc.register(rpc, {
+    async openCodex(target, { experimental_caller, experimental_signal }) {
+      try {
+        if (experimental_caller.kind !== "client") throw new Error();
+        const { id: environmentId, threadId } = target;
+        const verify = async () => {
+          const env = await selectedProject(target);
+          const thread = await bb.sdk.threads.get({ threadId });
+          if (
+            thread.id !== threadId ||
+            (thread.environmentId !== environmentId &&
+              !thread.workEnvironmentIds.includes(environmentId))
+          )
+            throw new Error();
+          return env;
+        };
+        const { path, hostId } = await verify();
+        const program = await host.call(
+          "codexExecutable",
+          { path },
+          {
+            hostId,
+            signal: AbortSignal.any([
+              experimental_signal,
+              AbortSignal.timeout(6000),
+            ]),
+          },
+        );
+        await verify();
+        experimental_signal.throwIfAborted();
+        const terminal = await bb.sdk.terminals.create({
+          scope: { kind: "thread", threadId, environmentId },
+          title: "Codex · Review with /hooks",
+          cols: 100,
+          rows: 30,
+          start: { mode: "argv", argv: [program] },
+        });
+        if (
+          terminal.hostId !== hostId ||
+          terminal.threadId !== threadId ||
+          terminal.environmentId !== environmentId ||
+          terminal.initialCwd !== path ||
+          terminal.status === "exited" ||
+          experimental_signal.aborted
+        ) {
+          await bb.sdk.terminals.close({
+            terminalId: terminal.id,
+            mode: "if-clean",
+          });
+          throw new Error();
+        }
+        return terminal.id;
+      } catch {
+        throw new Error("Could not start Codex");
+      }
+    },
+    async codexTrust(target, { experimental_caller, experimental_signal }) {
+      try {
+        if (experimental_caller.kind !== "client") throw new Error();
+        const { path, hostId } = await selectedProject(target);
+        const result = await host.call(
+          "codexTrust",
+          { path },
+          {
+            hostId,
+            signal: AbortSignal.any([
+              experimental_signal,
+              AbortSignal.timeout(6000),
+            ]),
+          },
+        );
+        await selectedProject(target);
+        return result;
+      } catch {
+        throw new Error("Trust unavailable");
+      }
+    },
     startReview: explanations.start,
     reviewFinding: explanations.lookup,
     mentionFinding,
@@ -599,6 +689,7 @@ export default function plugin(bb: BbPluginApi) {
           name:
             projects.find((p) => p.id === env.projectId)?.name ?? env.projectId,
           id: env.id,
+          hostId: env.hostId,
           path,
           hooks,
         });

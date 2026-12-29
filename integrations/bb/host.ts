@@ -4,6 +4,7 @@ import { realpath, lstat } from "node:fs/promises";
 import { sealSnippet } from "./git-snippet.ts";
 import { gitReviews, hostContract } from "./contract.ts";
 import { execute, hookStatus, states } from "./guard.ts";
+import { checkTrust, codexExecutable } from "./codex-host.ts";
 
 async function metadata(path: string) {
   return lstat(path).catch((err: NodeJS.ErrnoException) => {
@@ -35,6 +36,8 @@ async function repository(path: string, listing = false) {
 export default experimental_defineHostEntry({
   contract: hostContract,
   handlers: {
+    codexExecutable: ({ path }) => codexExecutable(path),
+    codexTrust: ({ path }, { signal }) => checkTrust(path, signal),
     async gitSnippet({ path, request, number, publicKey }) {
       await repository(path);
       const result = await execute(
