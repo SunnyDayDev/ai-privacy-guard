@@ -800,3 +800,138 @@ test("Git snippets travel encrypted from the host and only for the selected work
     ]).includes(sample),
   );
 });
+
+test("Codex trust uses the selected host, excludes polling and rejects stale replies", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const target = { id: "env", path: "/demo", hostId: "remote" };
+  const env = { ...target, status: "ready", projectId: "demo" };
+  const sample = "private" + "Diagnostics";
+  const result = {
+    UserPromptSubmit: { trust: "trusted", enabled: true },
+    PreToolUse: { trust: "unknown" },
+    PostToolUse: { trust: "not-listed" },
+  };
+  let mode = "ok";
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    sdk: {
+      projects: { list: async () => [] },
+      environments: { get: async () => env, list: async () => [env] },
+    },
+    experimental_callHostRpc: async ({ method, input, hostId }) => {
+      assert.equal(hostId, "remote");
+      if (method === "hooks") return { codex: "installed" };
+      if (method === "gitReview") return [];
+      assert.equal(method, "codexTrust");
+      assert.deepEqual(input, { path: target.path });
+      if (mode === "fail") throw new Error(sample);
+      if (mode === "move") env.path = "/new";
+      return result;
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  plugin(bb);
+  const [row] = await harness.callRpc("projects", null);
+  assert.equal(row.hostId, target.hostId);
+  await harness.callRpc("gitInbox", { id: target.id, details: true });
+  assert.deepEqual(
+    harness.experimental_hostRpcCalls.map((x) => x.method),
+    ["hooks", "gitReview", "hooks"],
+  );
+  const read = (change = {}, options) =>
+    harness.callRpc("codexTrust", { ...target, ...change }, options);
+  for (const change of [{ hostId: "local" }, { path: "/new" }, { id: "other" }])
+    await assert.rejects(read(change));
+  await assert.rejects(
+    read({}, { experimental_caller: { kind: "plugin", pluginId: "other" } }),
+  );
+  assert.equal(harness.experimental_hostRpcCalls.length, 3);
+  assert.deepEqual(await read(), result);
+  mode = "fail";
+  await assert.rejects(read(), /Trust unavailable/);
+  mode = "move";
+  await assert.rejects(read(), /Trust unavailable/);
+  assert.ok(
+    !JSON.stringify([
+      harness.logEntries,
+      harness.realtimeSignals,
+      harness.experimental_hostRpcCalls,
+    ]).includes(sample),
+  );
+});
+
+test("only client launches Codex in a verified thread environment with fixed argv", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const target = {
+    threadId: "thread",
+    id: "env",
+    path: "/demo",
+    hostId: "remote",
+  };
+  const env = { ...target, status: "ready" };
+  const thread = {
+    id: "thread",
+    environmentId: "current",
+    workEnvironmentIds: ["env"],
+  };
+  const starts = [];
+  let move = false;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    sdk: {
+      threads: { get: async () => thread },
+      environments: { get: async () => env },
+      terminals: {
+        create: async (args) => {
+          starts.push(args);
+          return {
+            id: "term_demo",
+            status: "running",
+            threadId: "thread",
+            environmentId: "env",
+            initialCwd: "/demo",
+            hostId: "remote",
+          };
+        },
+      },
+    },
+    experimental_callHostRpc: async ({ method, input, hostId }) => {
+      assert.equal(hostId, "remote");
+      assert.equal(method, "codexExecutable");
+      assert.deepEqual(input, { path: target.path });
+      if (move) env.path = "/new";
+      return "/usr/bin/codex";
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  plugin(bb);
+  const open = (change = {}, options) =>
+    harness.callRpc("openCodex", { ...target, ...change }, options);
+  assert.equal(await open(), "term_demo");
+  assert.deepEqual(starts[0].scope, {
+    kind: "thread",
+    threadId: "thread",
+    environmentId: "env",
+  });
+  assert.deepEqual(starts[0].start, { mode: "argv", argv: ["/usr/bin/codex"] });
+  await assert.rejects(
+    open({}, { experimental_caller: { kind: "plugin", pluginId: "other" } }),
+  );
+  for (const change of [
+    { hostId: "local" },
+    { path: "/new" },
+    { id: "other" },
+    { threadId: "other" },
+    { command: "other" },
+  ])
+    await assert.rejects(open(change));
+  thread.workEnvironmentIds = [];
+  await assert.rejects(open());
+  thread.environmentId = "env";
+  env.status = "unavailable";
+  await assert.rejects(open());
+  env.status = "ready";
+  move = true;
+  await assert.rejects(open());
+  assert.equal(starts.length, 1);
+});

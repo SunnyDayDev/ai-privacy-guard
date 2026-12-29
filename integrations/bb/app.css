@@ -62,6 +62,18 @@
 .apg .conflict {
   color: #d68a27;
 }
+.apg .codex-hooks {
+  border-block: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  margin: 10px 0;
+  padding: 8px 0;
+}
+.apg .codex-hooks .line {
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+.apg .codex-hooks .line span {
+  font-size: 12px;
+}
 .apg article {
   margin-top: 16px;
   padding: 12px;

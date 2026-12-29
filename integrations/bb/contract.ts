@@ -7,6 +7,11 @@ import {
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { states } from "./guard.ts";
+import { trustReport } from "./codex-trust.ts";
+
+const folder = z.object({ path: z.string().min(1).max(4096) }).strict();
+const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const projectTarget = folder.extend({ id: identifier, hostId: identifier });
 
 export const operation = z.enum(["status", "codex", "claude", "git"]);
 const objectId = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
@@ -72,6 +77,14 @@ const encryptedSnippet = z
   .min(1)
   .max(640 * 1024);
 export const hostContract = defineRpcContract({
+  codexExecutable: {
+    input: folder,
+    output: z
+      .string()
+      .max(4096)
+      .regex(/^\/[^\0\r\n]*\/bin\/codex$/),
+  },
+  codexTrust: { input: folder, output: trustReport },
   gitSnippet: { input: snippetInput, output: encryptedSnippet },
   gitReview: { input: reviewInput, output: gitReviews },
   hooks: {
@@ -128,6 +141,11 @@ const submission = z
   .strict();
 export type Submission = z.infer<typeof submission>;
 export const rpc = defineRpcContract({
+  openCodex: {
+    input: projectTarget.extend({ threadId: identifier }),
+    output: identifier,
+  },
+  codexTrust: { input: projectTarget, output: trustReport },
   submissions: {
     input: thread,
     output: z.object({
@@ -185,6 +203,7 @@ export const rpc = defineRpcContract({
       z.object({
         name: z.string(),
         id: z.string(),
+        hostId: z.string(),
         path: z.string(),
         hooks: states.nullable(),
       }),

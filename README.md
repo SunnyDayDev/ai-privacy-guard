@@ -556,6 +556,37 @@ bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.3.0
    all projects on this BB server. Checks start off to avoid locking users
    out before the executable is installed.
 
+#### Check Codex hook trust
+
+In **Privacy · Git → Project hooks**, find the correct folder and choose
+**Check trust**. Installation checks files on disk. The separate check asks
+Codex on that host about UserPromptSubmit, PreToolUse and PostToolUse.
+Read both the trust label and Enabled or Disabled for each handler.
+
+- **Trusted** records user trust. **Policy managed** identifies managed trust.
+- **Untrusted** and **Modified** require review even when enabled.
+- **Not listed** means Codex returned no matching project handler. **Unknown**
+  means the match was ambiguous. **Trust unavailable** means the query failed
+  or Codex does not support it. Use **Retry check** after resolving the issue.
+
+Choose **Open Codex** to start a new interactive terminal in the selected
+folder. Codex may offer hook review at startup. At the Codex prompt,
+enter `/hooks` yourself and review the three Guard handlers individually.
+The plugin supplies no prompt or approval. Trusted startup hooks may run
+and BB may retain terminal output. Avoid displaying secrets in the terminal.
+If the environment is outside the current thread, open the matching project
+in its own thread. If launch fails, check the host and folder, run `codex`
+there and enter `/hooks` manually.
+
+The plugin looks for Codex in the host account's `~/.local/bin`, then
+`/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. A terminal or provider
+configured with another executable or account can report different results.
+Use **Refresh trust** after reviewing hooks. Running sessions can have
+different settings. A snapshot cannot confirm that a past tool result
+was inspected. Reopen or refresh the project list to discard the snapshot.
+
+#### Dispatch and audit
+
 When enabled, the plugin checks message text before dispatch. The interactive
 budgets are 1.2 seconds for rules or CLI defaults and 2 seconds for a separate
 model check. Attachments pass through unchecked, including attachment-only sends.

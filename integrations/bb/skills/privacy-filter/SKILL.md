@@ -40,7 +40,16 @@ Do not query internal RPCs or read BB state to reconstruct a review.
 
 If a dragged mention expires, ask the reviewer to send it again. Never fetch its original value.
 The CLI command `privacy-guard status` reads registrations in the current folder.
-Install hooks only at the user's request. Check trust in the agent.
+Install hooks only at the user's request. In Privacy · Git → Project hooks,
+use Check trust for the selected folder. Check both Enabled and trust for
+each Codex handler. Untrusted and Modified require review. Not listed,
+Unknown and Trust unavailable cannot establish trust. Use Refresh trust
+after review. A host snapshot cannot show whether a past inspection ran.
+Open Codex starts a new terminal in the selected thread environment.
+Trusted startup hooks may run and BB may retain terminal output. The user
+enters `/hooks` and decides which definitions to trust. If unavailable,
+direct the user to run `codex` in the matching project and enter `/hooks`.
+Never grant trust, send terminal input or bypass review for the user.
 Never paste, ask for or print a credential. Use BB Secrets for secure entry.
 On a flag, identify the category and event, avoid repeating the value and
 recommend rotation if an actual credential reached the conversation.
