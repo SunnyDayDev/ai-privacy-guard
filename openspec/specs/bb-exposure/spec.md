@@ -270,3 +270,41 @@ The user MUST be able to override a single inspected submission and suppress or 
 - **AND** restoring the last matching dismissal returns future occurrences to normal review
 - **AND** one-time submissions, failed inspections and findings without comparable values cannot suppress repeats
 - **AND** dispatch checks and other threads remain independent
+
+### Requirement: Inspect only the recorded event content
+
+Audit MUST preserve the distinction between an observed field, an omitted
+field and a failed inspection.
+
+#### Scenario: A provider omits the MCP response
+
+- **WHEN** a completed tool call contains arguments and status but no result
+- **THEN** available text including arguments remains eligible for inspection
+- **AND** the report cannot identify an exposure in an absent response or reconstruct that response on rescan
+- **AND** a separate reported tool output with a Finding identifies the output field and its line
+
+#### Scenario: Inspect different fields of a thread
+
+- **WHEN** recorded turn starts, completed items, errors or turn diffs supply text
+- **THEN** the report associates each located Finding with its original event, field and UTF-8 range
+- **AND** common event IDs, image payload fields and top-level provider UUID metadata do not contribute their values
+- **AND** attributed turn requests contribute their input text without duplicating the request envelope
+- **AND** an oversized or failed inspection yields an incomplete entry while later events remain reviewable
+
+### Requirement: Expose bounded review commands
+
+BB MUST apply the same authorization and disclosure limits to native tools
+and command-line review requests.
+
+#### Scenario: Select an available tool
+
+- **WHEN** a provider requests the plugin's tools
+- **THEN** a Privacy review can list findings, request context and propose false positives
+- **AND** other agents receive only the context tool subject to the original mention grant
+
+#### Scenario: Run the BB command
+
+- **WHEN** a caller requests help or invokes `bb privacy` without a command
+- **THEN** it returns usage for findings, context and mark-not-secret with exit 0
+- **AND** context requires a UUID and accepts one optional nonnegative decimal offset without leading zeros
+- **AND** missing thread context, invalid arguments or refusal return exit 1 with a safe message and no underlying diagnostics

@@ -7,11 +7,12 @@ import sys
 
 from adapters import ModelAdapter, load_model
 from bridge import WIRE_LIMIT, exchange
-from protocol import MAX_BYTES, OPTIONAL, MANDATORY, check_options, encoded
+from protocol import MAX_BYTES, check_options, encoded, validate_span
 from server import listen
 
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,39}")
 ROOT = Path("/models")
+MAX_SPANS = 16000
 
 
 def endpoint(name):
@@ -40,8 +41,8 @@ def infer(query, adapter: ModelAdapter):
     starts = offsets(text)
     spans = []
     for a, b, label in adapter.spans(text, options, profile=query["profile"]):
-        if (type(a) is not int or type(b) is not int or not 0 <= a < b <= len(text)
-                or label not in MANDATORY | OPTIONAL or len(spans) >= 16000):
+        validate_span(a, b, label, len(text))
+        if len(spans) >= MAX_SPANS:
             raise ValueError()
         spans.append([starts[a], starts[b], label])
     return dict(version=1, status="complete", model=adapter.engine, options=options, spans=spans)
@@ -66,16 +67,14 @@ class Remote:
                 or type(reply["version"]) is not int or reply["version"] != 1
                 or reply["model"] != self.engine or reply["status"] != "complete"
                 or encoded(reply["options"]) != encoded(options)
-                or not isinstance(reply["spans"], list) or len(reply["spans"]) > 16000):
+                or not isinstance(reply["spans"], list) or len(reply["spans"]) > MAX_SPANS):
             raise ValueError()
         starts = offsets(text)
         for span in reply["spans"]:
             if not isinstance(span, list) or len(span) != 3:
                 raise ValueError()
             a, b, label = span
-            if (type(a) is not int or type(b) is not int or not 0 <= a < b <= starts[-1]
-                    or label not in MANDATORY | OPTIONAL):
-                raise ValueError()
+            validate_span(a, b, label, starts[-1])
             i, j = bisect_left(starts, a), bisect_left(starts, b)
             if starts[i] != a or starts[j] != b:
                 raise ValueError()

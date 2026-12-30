@@ -7,6 +7,7 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { GitReviews, Inbox, rpc } from "./contract.ts";
+import { tab } from "./navigation.tsx";
 import { categoryLabel } from "./exposure.ts";
 import {
   useInbox,
@@ -19,16 +20,6 @@ import { readSnippet, type Snippet } from "./git-snippet.ts";
 
 type Review = GitReviews[number];
 
-export const gitTab = {
-  id: "git",
-  context: { kind: "thread" },
-  availability: "fixed",
-  experimental_target: {
-    validate(value: unknown): value is "requests" {
-      return value === "requests";
-    },
-  },
-} as const;
 export const reviewTab = {
   id: "git-review",
   context: { kind: "thread" },
@@ -150,7 +141,8 @@ function ReviewList({
     setShown(new Set());
     const selected = panel.getTabs().selectedKey;
     if (current) panel.closeTab(current.key);
-    if (!current || selected === current.key) panel.openTab({ tab: gitTab });
+    if (!current || selected === current.key)
+      panel.openTab({ tab, target: "requests" });
   }
 
   return (

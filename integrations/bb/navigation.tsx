@@ -16,6 +16,7 @@ export const tab = {
   experimental_target: {
     validate(value: unknown): value is string {
       return (
+        value === "requests" ||
         value === "active" ||
         value === "suppressed" ||
         !!parseFindingReference(value)

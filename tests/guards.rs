@@ -1444,3 +1444,53 @@ print((Path.home() / "reply").read_text())
     assert_eq!(result.status.code(), Some(2));
     assert!(result.stdout.is_empty());
 }
+
+#[test]
+fn post_tool_use_inspects_mcp_response_independently_of_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    for host in ["codex", "claude"] {
+        let inspect = |response: Option<Value>| {
+            let mut input = json!({
+                "hook_event_name": "PostToolUse", "tool_name": "mcp__demo__inspect",
+                "tool_input": {"password": "SyntheticCanary"}
+            });
+            if let Some(value) = response {
+                input["tool_response"] = value;
+            }
+            let out = run(
+                dir.path(),
+                &["hook", host, "PostToolUse"],
+                &input.to_string(),
+            );
+            assert!(out.status.success());
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        };
+        assert_eq!(inspect(Some(json!({"text":"done"}))), json!({}));
+        for missing in [None, Some(Value::Null)] {
+            let result = inspect(missing);
+            assert!(
+                result["systemMessage"]
+                    .as_str()
+                    .unwrap()
+                    .contains("could not complete")
+            );
+        }
+        let result = inspect(Some(
+            json!({"content":[{"text":"Bearer\tSyntheticCanary"}]}),
+        ));
+        assert!(
+            result["systemMessage"]
+                .as_str()
+                .unwrap()
+                .contains("detected")
+        );
+        if host == "claude" {
+            assert_eq!(
+                result["hookSpecificOutput"]["updatedToolOutput"],
+                result["systemMessage"]
+            );
+        } else {
+            assert_eq!(result["decision"], "block");
+        }
+    }
+}

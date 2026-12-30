@@ -436,3 +436,21 @@
 .apg .listing.nowrap code {
   white-space: pre;
 }
+
+.apg .privacy-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.apg .privacy-tabs button {
+  flex: 1 1 auto;
+  padding: 4px 6px;
+  border-color: transparent;
+  font-size: 12px;
+}
+.apg .privacy-tabs button[aria-selected="true"] {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-weight: 600;
+}

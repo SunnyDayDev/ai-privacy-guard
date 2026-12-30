@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Run optional local inference and validate worker results across transports and model adapters.
+Inspect and mask batches through Worker API v1 with optional persistent connections.
 
 ## Requirements
 
@@ -79,31 +79,6 @@ MUST be identical across transports.
 - **AND** a failed transaction never becomes a clean response
 - **AND** every new connection verifies Docker isolation before receiving input
 
-### Requirement: Isolate model inference
-
-The reference worker MUST support both an in-process adapter and an
-independent model service using a versioned local Unix socket protocol.
-
-#### Scenario: Switch models without changing the worker
-
-- **WHEN** the model option changes between two inspections
-- **THEN** the next request uses only the selected adapter and can reuse the same worker stream
-- **AND** the model returns predictions without applying shared rules or masking
-- **AND** the worker validates model identity, options and UTF-8 byte ranges before combining predictions with independent rules
-- **AND** the containers communicate without a network or mounted Docker daemon socket
-
-#### Scenario: Model failure
-
-- **WHEN** the selected model is unavailable, has an invalid name, rejects a setting or returns an invalid response
-- **THEN** inspection fails visibly without substituting a model or returning rule-only results
-
-#### Scenario: Select a model decoder
-
-- **WHEN** OpenAI receives no decoder option
-- **THEN** it preserves legacy argmax grouping and direct mail requests retain their default behavior
-- **AND** explicit Viterbi uses legal BIOES paths with adjacent boundaries and balanced, precise or sensitive presets
-- **AND** Kordon defaults to balanced Viterbi and accepts only Viterbi for context and Git
-
 ### Requirement: Validate and mask Worker API v1 batches
 
 The reference worker and its Python client MUST preserve item identity and
@@ -170,3 +145,82 @@ recognize different subsets of the vocabulary.
 - **WHEN** a direct client selects `profile=mask`
 - **THEN** scan mode returns findings without text and redact mode also returns `redacted_text` computed from worker findings alone
 - **AND** the reference client rejects a mismatch between the returned text and the validated findings
+
+### Requirement: Exchange Worker API v1 messages
+
+Clients MUST distinguish a complete batch from a transport or validation
+failure, including when a mail application calls the worker without BB.
+
+#### Scenario: Validate a request before forwarding
+
+- **WHEN** a caller submits a UTF-8 JSON object with integer version 1, profile, mode, items and optional options
+- **THEN** each item contains only an ID and text, with IDs of 1 to 64 ASCII letters, digits, dots, underscores or hyphens
+- **AND** the host client accepts an optional container selector only with options and removes it before delivery
+- **AND** unknown fields, boolean versions, unknown profiles or modes, options other than an object or over 16 KiB encoded, and requests over 4 MiB fail
+
+#### Scenario: Verify a successful response
+
+- **WHEN** a worker reports complete coverage
+- **THEN** the response identifies version 1, engine version 1.0.0, a 16-digit hexadecimal policy revision, status and ordered items
+- **AND** an options object is confirmed exactly when supplied, including an empty object
+- **AND** each item reports its ID, status and Findings with category, rule ID, source (rule or model), start and end
+- **AND** the reference client rejects extra response fields and a policy revision different from the local policy
+- **AND** the Rust CLI rejects more than 16,000 Findings, more than 4 MiB of response data or more than 4 MiB of combined matched ranges for its item
+
+#### Scenario: Consume the host client from a script
+
+- **WHEN** the reference client receives a complete verified reply
+- **THEN** it prints the batch and exits 0
+- **AND** a limit, timeout, unavailable worker or invalid exchange yields exit 1, status error, an empty item list and a bounded reason without input text
+- **AND** no client can treat that error as a successful redaction
+
+#### Scenario: Use a persistent worker
+
+- **WHEN** a client negotiates the stream interface
+- **THEN** it expects a ready line before sending batches and one flushed JSON line per request in order
+- **AND** an interrupted response or invalid framing fails the transaction
+- **AND** a host refuses to deliver text to a nonlocal Docker endpoint or a worker container with networking or logging enabled
+
+### Requirement: Apply shared worker rules independently of predictions
+
+The worker MUST preserve separate rule and model evidence in the original text.
+
+#### Scenario: Mask sensitive mail while retaining ordinary correspondence
+
+- **WHEN** a mail item contains a link, credential, license key, authentication code, document or account number recognized by worker rules
+- **THEN** the covered values are eligible for masking even with no model predictions
+- **AND** the shipped mail policy includes email, phone, address and private date, while names alone are disabled
+- **AND** account predictions wholly within recognized order numbers and date predictions outside birth context are omitted outside mask mode
+- **AND** independent rule matches remain eligible
+
+#### Scenario: Recover original boundaries
+
+- **WHEN** a rule recognizes a value only after removing supported invisible formatting characters
+- **THEN** the returned range covers the corresponding original bytes, including internal formatting
+- **AND** a partial model SECRET expands to the enclosing non-whitespace token
+- **AND** repeated identical detections with the same range, category, rule ID and source appear once
+
+### Requirement: Select and start a local service
+
+The reference client MUST keep direct application requests independent
+of CLI configuration and preserve failure signals from the selected service.
+
+#### Scenario: Start a reference service
+
+- **WHEN** the user starts the reference worker with a supported adapter
+- **THEN** the launcher requires a local Docker socket and checks downloaded assets against their published digests before startup
+- **AND** an unknown adapter or failed verification stops startup
+
+#### Scenario: Use a legacy direct client
+
+- **WHEN** bin/privacy-filter receives a request without a container selector
+- **THEN** it uses the host client default container override or the reference filter and ignores CLI TOML
+- **AND** the reference worker defaults to the general-purpose adapter when the model selector is absent
+- **AND** switching the container reconnects and rechecks isolation before delivering the next batch
+
+#### Scenario: Wait behind another application
+
+- **WHEN** several requests await a busy daemon
+- **THEN** pending context and mask requests precede mail, followed by Git, in arrival order within each priority
+- **AND** queue exhaustion, expiration or an interrupted stream cannot return a successful partial batch
+- **AND** status can distinguish a disconnected service from a live connection

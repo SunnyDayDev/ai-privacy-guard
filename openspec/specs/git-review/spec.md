@@ -158,3 +158,43 @@ refuse unsafe or invalid stored decisions.
 - **THEN** the CLI removes only that request or unused approval
 - **AND** `git clear-reviews` clears all requests, unused approvals and pending post-commit transfers in that worktree
 - **AND** neither command changes the index or authorizes a retry
+
+### Requirement: Expose safe Git inspection and review commands
+
+The CLI MUST distinguish acceptance, a refused operation and incomplete
+inspection, and reveal sensitive content only upon explicit selection.
+
+#### Scenario: Inspect staged additions and outgoing updates
+
+- **WHEN** a client invokes git without a subcommand or selects staged
+- **THEN** both inspect the index and a clean check exits 0
+- **AND** an added restricted path or a blocking Finding exits 1 without prompting for an override
+- **AND** a new blob over 512 KiB, an invalid push update record or a required detector failure exits 2
+- **AND** push ignores branch deletions and checks an introduced commit against each requested destination
+
+#### Scenario: Distinguish restricted destinations
+
+- **WHEN** the path contains a secrets or backups component, names a protected environment, private key, credentials or startup file, or has a protected key or certificate extension
+- **THEN** adding that path or adding content there stops the operation, regardless of filename case
+- **AND** .env.example and .env.template have no environment filename restriction but their additions still undergo inspection
+
+#### Scenario: Respond in a terminal
+
+- **WHEN** a reviewable operation reaches an interactive prompt
+- **THEN** REVIEWED accepts that retry and REVIEWED PUSH with a valid destination can extend a commit to a single push
+- **AND** an empty or unrecognized response grants nothing
+- **AND** missing push endpoint metadata prevents a reusable local push approval and prompts a hook update
+
+#### Scenario: List, approve and reject
+
+- **WHEN** a client lists reviews or successfully edits one
+- **THEN** the JSON array includes operation, revision, request ID, approval state, target and Finding coordinates without values or endpoint fingerprints
+- **AND** approval refuses ambiguous or short prefixes, double approval and a second destination on a push request
+- **AND** rejection requires the full ID and a missing store lists as an empty array
+
+#### Scenario: Reveal an exact recorded excerpt
+
+- **WHEN** the reviewer supplies a full listed ID and a valid one-based Finding number
+- **THEN** the CLI returns the path, line, preceding text, matched value and following text without consuming a grant
+- **AND** replacement refs and working tree edits cannot substitute content
+- **AND** a restricted path, ambiguous blob, synthetic hunk gap, blob over 4 MiB or excerpt over 64 KiB prevents disclosure
