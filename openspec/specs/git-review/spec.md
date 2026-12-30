@@ -86,8 +86,8 @@ commits. New content remains subject to hard prohibitions.
 #### Scenario: Review in the active BB environment
 
 - **WHEN** a visible thread's worktree has a pending Git request
-- **THEN** its Git alert opens the dedicated Privacy · Git tab with the current path, requests and access to project hooks
-- **AND** exposure alerts and finding mentions open Privacy · Context with the thread report and access to submissions
+- **THEN** its Git alert opens Privacy → Git with the current path, requests and access to project hooks
+- **AND** exposure alerts and finding mentions open Privacy → Context with the thread report and access to submissions
 - **AND** neither tab mixes Git requests with the exposure list
 - **AND** a failed approval preserves the request for retry
 - **AND** other environments with the same project name cannot receive the decision
@@ -96,7 +96,7 @@ commits. New content remains subject to hard prohibitions.
 
 - **WHEN** a reviewer clicks a Git or exposure alert in the chat header
 - **THEN** the Git alert brings current requests into view even from Project hooks
-- **AND** the exposure alert selects Review and Active even from Submissions or Suppressed
+- **AND** the exposure alert selects Context and Active even from Submissions or Suppressed
 - **AND** navigation never reveals a snippet or changes a decision
 
 #### Scenario: Inspect a pending or approved Git finding

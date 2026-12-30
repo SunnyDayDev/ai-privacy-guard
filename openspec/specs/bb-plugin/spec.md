@@ -32,7 +32,7 @@ BB MUST allow separate policies and failure handling for dispatch and audit with
 
 ### Requirement: Show Codex trust separately from project registration
 
-BB MUST let a user check each Privacy Guard handler in Privacy · Git → Project hooks.
+BB MUST let a user check each Privacy Guard handler in Privacy → Git → Project hooks.
 The panel MUST distinguish registration on disk, Codex trust and whether
 Codex enables the handler. A configuration snapshot MUST NOT imply that a
 particular session ran a hook or completed an inspection.
@@ -99,20 +99,20 @@ to the user in Codex.
 
 ### Requirement: Control dispatch and audit independently
 
-The BB settings and Privacy · Context MUST distinguish the configured modes,
+The BB settings and Privacy → Context MUST distinguish the configured modes,
 the coverage actually obtained and the availability of the current report.
 
 #### Scenario: Start with automatic checks disabled
 
 - **WHEN** a new installation receives ordinary messages or thread updates
-- **THEN** automatic inspection is disabled and Review explains where to enable it
+- **THEN** automatic inspection is disabled and Context explains where to enable it
 - **AND** an explicit history scan is available independently when the recorded event mode is enabled
 - **AND** setting that mode to off disables the rescan control and the server declines a rescan request
 
 #### Scenario: Select a detector strategy
 
 - **WHEN** automatic checks are enabled
-- **THEN** Review displays the separate send and audit choices and warns that attachments go unchecked
+- **THEN** Context displays the separate send and audit choices and warns that attachments go unchecked
 - **AND** either surface can use the configured CLI, isolated rules or model, a combination, or no detector
 - **AND** in either-detector mode rule Findings take precedence over overlapping model predictions and disjoint predictions survive
 - **AND** reverse confirmation keeps overlapping rules and optionally strong rules, without reporting independent model-only matches
@@ -120,7 +120,7 @@ the coverage actually obtained and the availability of the current report.
 
 #### Scenario: Read inspection progress and degraded coverage
 
-- **WHEN** a user opens Review
+- **WHEN** a user opens Context
 - **THEN** the panel distinguishes an unavailable report, an incomplete scan, no checked events and the last checked event
 - **AND** rules fallback for a submission and the number of recorded events with rules fallback are visible independently of secret counts
 - **AND** invalid audit exception settings display a separate notice
@@ -140,7 +140,7 @@ Submissions MUST distinguish a dispatch attempt from a recorded exposure.
 
 #### Scenario: Open project diagnostics
 
-- **WHEN** the user switches from Review to Submissions
+- **WHEN** the user switches from Context to Submissions
 - **THEN** the plugin shows recent attributed decisions for the current project across its threads, newest first
 - **AND** the user can distinguish a block, incomplete inspection, exception applied and invalid exception settings
 - **AND** available metadata includes time, plugin, operation, category, line and preset labels without message text
@@ -162,9 +162,18 @@ before requesting installation.
 #### Scenario: Inspect project folders
 
 - **WHEN** the user opens Project hooks or refreshes the list
-- **THEN** the plugin lists ready environments with folders, current environment first when available, and shows each path and registration state
+- **THEN** the plugin checks and lists only ready folders belonging to the current thread’s project, with the current environment first when available
+- **AND** it shows the project, host, path and registration state and never checks another project even if the names match
 - **AND** a failed status lookup labels that host's CLI unavailable without offering installation on that row or hiding unrelated folders
 - **AND** refreshing clears an outstanding installation choice
+
+#### Scenario: Resolve the selected project safely
+
+- **WHEN** the current project has no ready folders or its identity cannot be verified
+- **THEN** the panel distinguishes an empty selection from an unavailable lookup and offers refresh
+- **AND** neither case checks other projects or offers their installation controls
+- **AND** changing threads discards the previous folders, trust snapshots and unconfirmed actions
+- **AND** a stale target with a changed project, host or path cannot install hooks, obtain a trust snapshot or start Codex
 
 #### Scenario: Confirm or cancel installation
 
@@ -176,9 +185,30 @@ before requesting installation.
 
 #### Scenario: Review Git inbox state
 
-- **WHEN** Privacy · Git opens with a current environment
+- **WHEN** Privacy → Git opens with a current environment
 - **THEN** the reviewer sees its path, pending requests before unused approvals, and a manual refresh action
 - **AND** a failed refresh reports unavailable Git review rather than an empty inbox
 - **AND** an outdated pre-push hook links to Project hooks for an explicit update
 - **AND** a combined push approval is offered only for a commit with post-commit and pre-push handlers installed
 - **AND** without a current environment the panel starts with Project hooks
+
+### Requirement: Navigate a single Privacy panel
+
+The thread side panel MUST have one fixed Privacy entry with a shield icon.
+Context, Submissions and Git MUST be accessible as internal tabs.
+
+#### Scenario: Open and switch sections
+
+- **WHEN** a user opens Privacy without a target
+- **THEN** Context is selected and only the active section is displayed
+- **AND** pointer and keyboard navigation select the other sections without opening another fixed entry
+- **AND** leaving a section clears temporary reveals and unconfirmed hook choices
+- **AND** opening an individual Git review still creates a separate closable detail tab
+
+#### Scenario: Follow a target from a different section
+
+- **WHEN** the user follows a Git alert or returns from a completed Git review
+- **THEN** the same Privacy panel selects Git and shows current requests
+- **AND** an exposure alert selects Context and Active
+- **AND** a Finding link selects Context and the matching list even from Git or Submissions
+- **AND** navigation alone never reveals a value or grants approval
