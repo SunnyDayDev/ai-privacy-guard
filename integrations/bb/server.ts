@@ -1,3 +1,4 @@
+import { Notifications } from "./notifications.ts";
 import { usagePrompt } from "./explain.ts";
 import { createFindingStore, findingId } from "./history.ts";
 import { registerExplanationTools } from "./explain-server.ts";
@@ -63,9 +64,17 @@ export default function plugin(bb: BbPluginApi) {
       label: "Check outgoing text and audit new events on this BB server",
       default: false,
     },
-    dispatchMode: choice("Before sending", modes, "configured"),
+    enforcement: choice(
+      "Outgoing messages",
+      {
+        block: "Block on findings",
+        notify: "Notify only · check in background",
+      },
+      "block",
+    ),
+    dispatchMode: choice("Send inspection", modes, "configured"),
     dispatchFallback: choice(
-      "Before sending · model failure",
+      "Send inspection · model failure",
       fallbacks,
       "stop",
     ),
@@ -129,6 +138,9 @@ export default function plugin(bb: BbPluginApi) {
   });
   const receipts = new Receipts();
   const fallbackThreads = new Set<string>();
+  const notifications = new Notifications((id) =>
+    bb.realtime.publish("reports", { id }),
+  );
   async function decisions(id: string) {
     const rows =
       (await store().get<(string | [string, ReviewDecision])[]>(
@@ -185,6 +197,7 @@ export default function plugin(bb: BbPluginApi) {
     return {
       ...report,
       dispatchFallback: fallbackThreads.has(id),
+      ...(notifications.get(id) && { dispatchNotice: notifications.get(id) }),
       issues: report.issues.map(({ tag, ...issue }) => ({
         ...issue,
         ...(includeIds &&
@@ -304,23 +317,57 @@ export default function plugin(bb: BbPluginApi) {
         if (block.type === "text")
           for (const mention of block.mentions ?? [])
             collectReference(references, mention.resource);
-      const decision = await inspectText(
-        text,
-        config.enabled ? config.dispatchMode : "off",
-        config.dispatchFallback,
-        config.keepStrong,
-        true,
-        await localProject(thread.environmentId),
-        undefined,
-        references,
-        scope,
-      );
-      if (decision.invalid) note("invalid");
-      if (decision.fallback !== fallbackThreads.has(thread.id)) {
-        if (decision.fallback) fallbackThreads.add(thread.id);
-        else fallbackThreads.delete(thread.id);
-        bb.realtime.publish("reports", { id: thread.id });
+      const inspect = async (interactive: boolean) =>
+        inspectText(
+          text,
+          config.enabled ? config.dispatchMode : "off",
+          config.dispatchFallback,
+          config.keepStrong,
+          interactive,
+          await localProject(thread.environmentId),
+          undefined,
+          references,
+          scope,
+        );
+      const coverage = (decision: Awaited<ReturnType<typeof inspect>>) => {
+        if (decision.invalid) note("invalid");
+        if (decision.fallback !== fallbackThreads.has(thread.id)) {
+          if (decision.fallback) fallbackThreads.add(thread.id);
+          else fallbackThreads.delete(thread.id);
+          bb.realtime.publish("reports", { id: thread.id });
+        }
+      };
+      // Authorizing masked context always requires a verified review or mention.
+      const authorize = async () => {
+        review?.accept();
+        if (!review && mentioned) await explanations.authorizeMentions(ctx);
+      };
+      if (config.enforcement === "notify") {
+        if (review || mentioned) await authorize();
+        if (config.enabled && config.dispatchMode !== "off" && text.length) {
+          notifications.start(
+            thread.id,
+            () => inspect(false),
+            (decision) => {
+              if (!decision) {
+                note("incomplete");
+                return "incomplete";
+              }
+              coverage(decision);
+              if (decision.hits.length) {
+                note("warned", decision.hits[0]);
+                return "finding";
+              }
+              if (decision.excepted) note("excepted");
+              return undefined;
+            },
+          );
+        }
+        return { action: "proceed" };
       }
+      notifications.forget(thread.id);
+      const decision = await inspect(true);
+      coverage(decision);
       if (userOverride) {
         const [latest] = await bb.sdk.threads.events.list({
           threadId: thread.id,
@@ -332,8 +379,7 @@ export default function plugin(bb: BbPluginApi) {
         note("blocked", decision.hits[0]);
         return rejection(text, decision.hits[0], decision.fallback);
       } else if (decision.excepted) note("excepted");
-      review?.accept();
-      if (!review && mentioned) await explanations.authorizeMentions(ctx);
+      await authorize();
       return { action: "proceed" };
     } catch {
       note("incomplete");
@@ -353,6 +399,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.onDispose(() => {
     clearInterval(sweep);
     disposed = true;
+    notifications.clear();
     recent = [];
     pending.clear();
     rescans.clear();
@@ -485,6 +532,7 @@ export default function plugin(bb: BbPluginApi) {
     pending.delete(id);
     rescans.delete(id);
     fallbackThreads.delete(id);
+    notifications.forget(id);
     await writes;
     await store().forget(id);
   });

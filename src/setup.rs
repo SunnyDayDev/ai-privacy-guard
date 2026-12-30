@@ -58,12 +58,58 @@ fn binary() -> Result<String, ()> {
     Ok(format!("'{}'", raw.replace('\'', "'\\''")))
 }
 
-fn agent(host: &str, write: bool) -> Result<bool, ()> {
-    let path = Path::new(if host == "codex" {
-        ".codex/hooks.json"
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum Mode {
+    Block,
+    Notify,
+}
+
+fn home_dir() -> Result<PathBuf, ()> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or(())?);
+    if !home.is_absolute() {
+        return Err(());
+    }
+    // macOS temporary homes may use /var. Reject links below the home root.
+    home.canonicalize().map_err(|_| ())
+}
+
+// Detector configuration errors must not change the selected response.
+pub fn mode(update: Option<Mode>) -> Result<Mode, ()> {
+    let path = home_dir()?.join(".config/ai-privacy-guard/mode");
+    let old = read(&path)?;
+    let current = match old.as_str() {
+        "" if !path.exists() => Mode::Block,
+        "block" | "block\n" => Mode::Block,
+        "notify" | "notify\n" => Mode::Notify,
+        _ => return Err(()),
+    };
+    if let Some(new) = update {
+        replace(&path, &old, new.text(), false)?;
+    }
+    Ok(update.unwrap_or(current))
+}
+
+impl Mode {
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Block => "block\n",
+            Self::Notify => "notify\n",
+        }
+    }
+}
+
+fn agent(host: &str, write: bool, global: bool) -> Result<bool, ()> {
+    let file = match (host, global) {
+        ("codex", _) => ".codex/hooks.json",
+        (_, true) => ".claude/settings.json",
+        (_, false) => ".claude/settings.local.json",
+    };
+    let location = if global {
+        home_dir()?.join(file)
     } else {
-        ".claude/settings.local.json"
-    });
+        PathBuf::from(file)
+    };
+    let path = location.as_path();
     let old = read(path)?;
     let mut doc: Value = if old.is_empty() {
         json!({})
@@ -213,7 +259,10 @@ pub fn daemon_status() -> Value {
     json!({"daemon": crate::daemon::state(), "autostart": autostart})
 }
 
-pub fn configure(targets: &[Target]) -> Result<u8, ()> {
+pub fn configure(targets: &[Target], global: bool) -> Result<u8, ()> {
+    if global && targets.contains(&Target::Git) {
+        return Err(());
+    }
     let mut status = if targets.is_empty() {
         daemon_status()
     } else {
@@ -227,6 +276,9 @@ pub fn configure(targets: &[Target]) -> Result<u8, ()> {
         ("post-commit", Target::Git),
         ("pre-push", Target::Git),
     ] {
+        if global && target == Target::Git {
+            continue;
+        }
         let write = targets.contains(&target);
         let result = match target {
             Target::Git => git_hook(
@@ -238,7 +290,8 @@ pub fn configure(targets: &[Target]) -> Result<u8, ()> {
                 },
                 write,
             ),
-            _ => agent(name, write).map(|present| if present { "installed" } else { "missing" }),
+            _ => agent(name, write, global)
+                .map(|present| if present { "installed" } else { "missing" }),
         };
         status[name] = json!(match result {
             Ok(state) => state,

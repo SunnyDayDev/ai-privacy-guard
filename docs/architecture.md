@@ -112,6 +112,25 @@ No input text is written there. Native allowlists run before the aggregate
 Gitleaks exit status. An unsupported version or configuration failure leaves
 inspection incomplete. An explicitly restricted rule list reduces coverage.
 
+### Enforcement and notification
+
+The personal mode and detector policy have different failure semantics.
+Keeping the mode in a small account-owned file lets hooks distinguish
+incomplete inspection from a configuration failure that prevents choosing
+a mode. A project cannot opt the account into notification mode. The hook
+adapter maps a Finding or failure to a safe host message. Advisory Git
+checks reuse the diff and scanner but skip the approval lifecycle entirely.
+The standalone scan contract remains useful to other consumers.
+
+BB chooses independently because a server can manage several hosts.
+Ordinary sends can return before project lookup and detection. Four
+background checks can run concurrently. Saturation yields an incomplete
+notice. Per-thread tickets discard stale completions and the most recent
+256 nonempty statuses remain in memory. There is no durable dispatch queue.
+Deletion and disposal invalidate tickets. The recorded-event audit remains
+the source for location-based review and duplicate grouping. An advisory
+send never grants permission to read additional event content.
+
 ### Git approval lifecycle
 
 The CLI owns the review state. BB is another client of the same host CLI.

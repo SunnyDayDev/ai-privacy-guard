@@ -14,10 +14,10 @@ macOS or Linux, ARM64 or x86-64. Review [the installer](install.sh) before
 running it. The CLI needs neither Node nor Docker for its built-in rules.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.3.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.4.0/install.sh | sh
 ```
 
-The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.3.0),
+The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.4.0),
 then replaces `~/.local/bin/privacy-guard`. These checks detect download
 corruption. They rely on the integrity of the release account. Binaries
 are not notarized. You can also [build from source](#build-and-test).
@@ -30,7 +30,7 @@ are installed until you choose a folder.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-privacy-guard --version  # privacy-guard 0.3.0
+privacy-guard --version  # privacy-guard 0.4.0
 # From the root of a trusted Git checkout
 privacy-guard init
 privacy-guard status
@@ -48,7 +48,49 @@ a category and byte positions. No matched text is returned.
 printf '%s%s' 'password: ' 'synthetic-demo' | privacy-guard scan
 ```
 
+## Notification mode
+
+**Notify allows operations to continue even when inspection finds a
+credential or cannot complete.** A warning can arrive after disclosure.
+The CLI defaults to block. Existing installations retain that behavior
+until the local account selects notify.
+
+```sh
+privacy-guard mode notify
+privacy-guard mode
+# Optional user-level agent hooks across projects and worktrees
+privacy-guard init --global codex,claude
+privacy-guard status --global
+```
+
+The mode is stored separately in `~/.config/ai-privacy-guard/mode` so a
+broken detector configuration can still produce an incomplete warning.
+It affects Codex, Claude and Git checks using this CLI under this account.
+Run `privacy-guard mode block` to restore enforcement. Direct scan and
+redaction keep their original exit codes. Approval commands and other
+hooks keep their own validation. A missing executable, host timeout or
+invalid mode file can still interrupt a hook.
+
+Global setup writes the selected handlers to `~/.codex/hooks.json` and
+`~/.claude/settings.json`. Without explicit targets it selects both agents.
+Avoid registering the same checks globally and per project. Review trust
+in the agent after restarting. Global registration is separate from BB's
+project status. Git hooks remain per repository.
+
+For BB, choose **Outgoing messages → Notify only** in the plugin settings.
+Enable automatic checks and choose the desired send and audit detectors.
+BB checks ordinary sends in the background. The last dispatch warning or
+inspection failure appears in **Privacy → Context**. A newer clean dispatch
+clears that notice. Review authorization and masking still apply.
+Use **Block on findings** for synchronous rejection. BB settings belong
+to the server and are independent of each host's CLI mode.
+
 ## What gets checked
+
+The prevention and approval examples below assume block mode. In notify
+mode, agent hooks return warnings without replacing tool output. Git
+continues without creating requests or consuming approvals. Synchronous
+hooks still take time to inspect input.
 
 | Entry point | Behavior |
 | --- | --- |
@@ -542,7 +584,7 @@ Tested with the BB 0.52 SDK (0.6.255). Install the CLI at
 manage projects. You can add the plugin separately with Git on PATH.
 
 ```sh
-bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.3.0 --plugin ai-privacy-guard
+bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.4.0 --plugin ai-privacy-guard
 ```
 
 Open the shield in the thread side panel. Privacy has three tabs for the
@@ -550,7 +592,8 @@ thread report (Context), recent plugin decisions (Submissions) and Git.
 
 1. Open **Privacy → Git → Project hooks**. Check the
    environment path, choose an integration and confirm. Only ready folders in
-   the thread’s project appear, with the current environment first. Installation follows the environment to its host.
+   the thread’s project appear, with the current environment first.
+   Installation follows the environment to its host.
 2. Open **Privacy → Context → Scan session history**. An alert below the
    thread title opens **Active**, even from **Submissions** or **Suppressed**.
    Select a flag to jump to the original event.
@@ -590,7 +633,7 @@ was inspected. Reopen or refresh the folder list to discard the snapshot.
 
 #### Dispatch and audit
 
-When enabled, the plugin checks message text before dispatch. The interactive
+In block mode, the enabled plugin checks text before dispatch. The interactive
 budgets are 1.2 seconds for rules or CLI defaults and 2 seconds for a separate
 model check. Attachments pass through unchecked, including attachment-only sends.
 Review files and images yourself before attaching them. A credential in the
@@ -1038,7 +1081,7 @@ bb plugin build integrations/bb
 bb plugin install ./integrations/bb
 ```
 
-The final command installs a development copy in place. Keep the checkout.
+The optional install command installs a development copy in place. Keep the checkout.
 Choose either this installation or the managed Git installation.
 
 ## Remove
@@ -1047,7 +1090,7 @@ Disable the BB plugin and remove it in BB. Remove only the Privacy Guard
 entries from agent settings and the marked guard lines in Git hooks.
 Remove a generated hook entirely only if it contains no other logic.
 Run `privacy-guard daemon disable`, then `privacy-guard daemon stop`.
-Verify with `privacy-guard status`
+Verify with `privacy-guard status` and `privacy-guard status --global`
 before removing the CLI. Stop the
 optional workers with `docker compose -f engine/compose.yaml --profile kordon down`.
 

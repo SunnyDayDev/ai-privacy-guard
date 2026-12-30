@@ -4,6 +4,11 @@ description: Review local AI Privacy Guard hook status and handle potential expo
 ---
 
 Use Privacy → Context to review suspected events and Privacy → Git for project hooks.
+BB Notify only checks ordinary sends in the background. Check Context for
+the last dispatch warning, separately from the recorded-event report.
+Use `privacy-guard mode` on a host to read its agent and Git enforcement
+mode. Use `privacy-guard status --global` to check user-level registrations.
+Project hooks shows ready folders belonging to this thread's project.
 Drag a finding into the composer to request masked usage for its group.
 Privacy Guard uses `[SECRET]` for inspection. Ordinary mentions grant
 read-only context access in the receiving chat for the current request.

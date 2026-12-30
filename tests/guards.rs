@@ -205,6 +205,10 @@ fn chain_push_without_consuming_the_previous_hooks_input() {
     };
     assert_ne!(invoke("broken\n"), Some(0));
     assert!(!d.join("received").exists());
+    assert!(run(d, &["mode", "notify"], "").status.success());
+    assert_eq!(invoke("broken\n"), Some(23));
+    assert_eq!(fs::read_to_string(d.join("received")).unwrap(), "broken\n");
+    assert!(run(d, &["mode", "block"], "").status.success());
     for data in [
         "".to_owned(),
         format!(
@@ -1493,4 +1497,131 @@ fn post_tool_use_inspects_mcp_response_independently_of_arguments() {
             assert_eq!(result["decision"], "block");
         }
     }
+}
+
+#[test]
+fn notify_preserves_scan_contract_and_allows_agent_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    assert_eq!(run(d, &["mode"], "").stdout, b"block\n");
+    assert!(run(d, &["mode", "notify"], "").status.success());
+    assert_eq!(run(d, &["mode"], "").stdout, b"notify\n");
+    assert_eq!(
+        run(d, &["scan"], "Bearer SyntheticCanary").status.code(),
+        Some(1)
+    );
+    for host in ["codex", "claude"] {
+        for (event, field) in [
+            ("PreToolUse", "tool_input"),
+            ("PostToolUse", "tool_response"),
+            ("UserPromptSubmit", "prompt"),
+        ] {
+            let input = json!({"hook_event_name":event, "tool_name":"Bash", field:"Bearer SyntheticCanary"});
+            for (data, warning) in [(input.to_string(), "detected"), ("{}".into(), "incomplete")] {
+                let out = run(d, &["hook", host, event], &data);
+                assert!(out.status.success());
+                let response: Value = serde_json::from_slice(&out.stdout).unwrap();
+                assert_eq!(response.as_object().unwrap().len(), 1);
+                assert!(
+                    response["systemMessage"]
+                        .as_str()
+                        .unwrap()
+                        .contains(warning)
+                );
+            }
+        }
+    }
+    assert!(run(d, &["mode", "block"], "").status.success());
+    assert_eq!(run(d, &["mode"], "").stdout, b"block\n");
+}
+
+#[test]
+fn notify_git_accepts_review_block_and_failure_without_granting_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    assert!(git(d, &["init", "-q"]).status.success());
+    assert!(run(d, &["mode", "notify"], "").status.success());
+    assert!(run(d, &["init", "git"], "").status.success());
+    for (name, data) in [
+        ("a", "password: SyntheticCanary"),
+        ("b", "Bearer SyntheticCanary"),
+        (".env", "restricted"),
+    ] {
+        std::fs::write(d.join(name), data).unwrap();
+        assert!(git(d, &["add", name]).status.success());
+        let out = git(d, &["commit", "-m", "synthetic"]);
+        assert!(out.status.success());
+        let warning = String::from_utf8_lossy(&out.stderr);
+        assert!(warning.contains("Privacy Guard") && !warning.contains("SyntheticCanary"));
+        assert_eq!(run(d, &["git", "reviews"], "").stdout, b"[]\n");
+    }
+    let id = String::from_utf8(git(d, &["rev-parse", "HEAD"]).stdout).unwrap();
+    let record = format!(
+        "refs/heads/main {} refs/heads/main {}\n",
+        id.trim(),
+        "0".repeat(40)
+    );
+    let out = run(d, &["git", "push"], &record);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Privacy Guard"));
+    std::fs::write(d.join(".config/ai-privacy-guard/config.toml"), "malformed").unwrap();
+    for args in [&["git", "staged"], &["git", "push"]] {
+        let out = run(d, args, &record);
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("incomplete"));
+    }
+    assert_eq!(run(d, &["scan"], "clean").status.code(), Some(2));
+}
+
+#[test]
+fn global_agent_setup_is_explicit_and_never_uses_the_project_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_privacy-guard"))
+            .env("HOME", home.path())
+            .current_dir(project.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(!invoke(&["init", "--global", "codex,git"]).status.success());
+    assert!(!home.path().join(".codex").exists());
+    for _ in 0..2 {
+        assert!(invoke(&["init", "--global"]).status.success());
+    }
+    let report: Value = serde_json::from_slice(&invoke(&["status", "--global"]).stdout).unwrap();
+    for (host, file) in [
+        ("codex", ".codex/hooks.json"),
+        ("claude", ".claude/settings.json"),
+    ] {
+        assert_eq!(report[host], "installed");
+        let text = std::fs::read_to_string(home.path().join(file)).unwrap();
+        assert_eq!(text.matches(" hook ").count(), 3);
+        assert!(!project.path().join(file).exists());
+    }
+}
+
+#[test]
+fn notify_requires_an_explicit_valid_personal_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let config = d.join(".config/ai-privacy-guard");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "# keep this\n").unwrap();
+    assert!(!run(d, &["mode", "invalid"], "").status.success());
+    let other = d.join("other");
+    std::fs::write(&other, "notify").unwrap();
+    let path = config.join("mode");
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    assert!(!run(d, &["mode"], "").status.success());
+    assert!(!run(d, &["mode", "block"], "").status.success());
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "notify");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, "notify extra").unwrap();
+    assert!(!run(d, &["mode"], "").status.success());
+    assert_eq!(
+        std::fs::read_to_string(config.join("config.toml")).unwrap(),
+        "# keep this\n"
+    );
 }

@@ -12,6 +12,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use domain::{Decision, decide};
 use scanner::Scanner;
 use serde_json::{Value, json};
+use setup::Mode;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
@@ -39,9 +40,17 @@ enum Action {
     /// Mask UTF-8 stdin. Write only the resulting text, or exit 2 on failure.
     #[command(visible_alias = "mask")]
     Redact,
-    /// Add project hooks without overwriting existing policy.
+    /// Read or select personal hook enforcement. Direct scan and redact are unchanged.
+    Mode {
+        #[arg(value_enum)]
+        selection: Option<Mode>,
+    },
+    /// Add hooks without overwriting existing policy.
     Init {
-        #[arg(value_delimiter = ',', default_value = "git,codex,claude")]
+        /// Install per-user agent hooks without touching Git or project files.
+        #[arg(long)]
+        global: bool,
+        #[arg(value_delimiter = ',')]
         targets: Vec<setup::Target>,
     },
     /// Manage the optional persistent model connection.
@@ -50,7 +59,10 @@ enum Action {
         command: DaemonCommand,
     },
     /// Show project hooks and the per-user daemon state.
-    Status,
+    Status {
+        #[arg(long)]
+        global: bool,
+    },
     /// Read an agent lifecycle event on stdin.
     Hook { host: Host, event: String },
     /// Inspect Git additions or manage the repository policy. Defaults to staged.
@@ -181,12 +193,13 @@ fn run() -> Result<u8, ()> {
         }
         Action::Hook { host, event } => {
             let data = input().and_then(|s| serde_json::from_str::<Value>(&s).map_err(|_| ()));
-            println!("{}", hooks::handle(host, &event, data));
+            println!("{}", hooks::handle(host, &event, data, setup::mode(None)?));
             Ok(0)
         }
         Action::Git { command } => match command.unwrap_or(GitCommand::Staged) {
             GitCommand::Staged => git::check(true),
             GitCommand::Push => git::check(false),
+            GitCommand::PostCommit if setup::mode(None)? == Mode::Notify => Ok(0),
             GitCommand::PostCommit => git::review::post_commit(),
             GitCommand::Reveal { id, number } => git::review::reveal(&id, number),
             GitCommand::Reviews => git::review::command(git::review::Edit::List),
@@ -197,8 +210,23 @@ fn run() -> Result<u8, ()> {
             GitCommand::ClearReviews => git::review::command(git::review::Edit::Clear),
             GitCommand::Policy { trust, revoke } => git::policy::show(trust.as_deref(), revoke),
         },
-        Action::Init { targets } => setup::configure(&targets),
-        Action::Status => setup::configure(&[]),
+        Action::Mode { selection } => {
+            print!("{}", setup::mode(selection)?.text());
+            Ok(0)
+        }
+        Action::Init {
+            mut targets,
+            global,
+        } => {
+            if targets.is_empty() {
+                targets.extend([setup::Target::Codex, setup::Target::Claude]);
+                if !global {
+                    targets.push(setup::Target::Git);
+                }
+            }
+            setup::configure(&targets, global)
+        }
+        Action::Status { global } => setup::configure(&[], global),
         Action::Daemon { command } => {
             match command {
                 DaemonCommand::Enable => setup::set_autostart(true)?,
