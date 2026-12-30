@@ -7,6 +7,7 @@ mod hooks;
 mod scanner;
 mod setup;
 mod tuning;
+mod vault;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use domain::{Decision, decide};
@@ -29,10 +30,18 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Manage local encrypted Findings and reader keys.
+    Vault {
+        #[command(subcommand)]
+        command: vault::Command,
+    },
     /// Check a synthetic BB exception example from JSON on stdin without inference.
     BbPreview,
     /// Check UTF-8 text from stdin. Exit codes 0 clear, 1 findings, 2 incomplete.
     Scan {
+        /// Record final Findings in an explicitly configured local vault.
+        #[arg(long)]
+        record: bool,
         /// Select an isolated detector instead of the configured context scan.
         #[arg(long, value_enum)]
         detector: Option<Detector>,
@@ -144,7 +153,16 @@ fn input() -> Result<String, ()> {
     Ok(s)
 }
 fn run() -> Result<u8, ()> {
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) if e.use_stderr() && std::env::args_os().nth(1).is_some_and(|x| x == "vault") => {
+            eprintln!("Invalid vault arguments. See privacy-guard vault --help.");
+            return Ok(2);
+        }
+        Err(e) => e.exit(),
+    };
+    match cli.command {
+        Action::Vault { command } => Ok(vault::run(command)),
         Action::BbPreview => {
             println!(
                 "{}",
@@ -161,7 +179,7 @@ fn run() -> Result<u8, ()> {
                 .map_err(|_| ())?;
             Ok(0)
         }
-        Action::Scan { detector } => {
+        Action::Scan { detector, record } => {
             let text = input()?;
             let scanner = Scanner::context()?;
             let hits = match detector {
@@ -187,6 +205,19 @@ fn run() -> Result<u8, ()> {
                 json!({"status":"complete","decision":decide(&hits),"findings":findings});
             if let Ok(context) = std::env::var("APG_BB_CONTEXT") {
                 response["bb"] = json!(bb::check(&context, &scanner, &text, &hits)?);
+            }
+            if record
+                && !(vault::Capture {
+                    origin: "scan",
+                    session: None,
+                    event: None,
+                    kind: "stdin",
+                    exposure: false,
+                    fields: std::slice::from_ref(&(0..text.len())),
+                })
+                .record(&text, &hits, true)
+            {
+                eprintln!("Privacy Guard vault recording failed.");
             }
             println!("{response}");
             Ok(u8::from(!hits.is_empty()))

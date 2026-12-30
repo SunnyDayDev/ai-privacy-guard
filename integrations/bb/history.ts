@@ -109,6 +109,18 @@ export function createFindingStore(storage: BbPluginApi["storage"]) {
     get,
     set,
     remember,
+    all(thread: string) {
+      return db
+        .prepare(
+          "SELECT uuid,metadata FROM finding_history WHERE thread=? ORDER BY rowid",
+        )
+        .all(thread)
+        .map((row: unknown) => {
+          const item = decode(thread, row);
+          if (!item) throw new Error("Invalid history");
+          return item;
+        });
+    },
     byId: (thread: string, uuid: string) =>
       decode(thread, byId.get(thread, uuid)),
     legacy: (thread: string, ref: string) =>

@@ -15,6 +15,8 @@ exposure can require review even when a later send was blocked.
 | [Git review](specs/git-review/spec.md) | CLI and BB review, staged and outgoing additions, policy trust, approvals, revocation and snippet controls | [Git hooks](../tests/guards.rs), [disposable repositories](../tests/test_git_reviews.py), [review tabs](../integrations/bb/tests/ui.test.mjs) |
 | [BB plugin](specs/bb-plugin/spec.md) | Settings, dispatch and audit modes, Review, Submissions, Project hooks, Codex trust and Git inbox | [Dispatch](../integrations/bb/tests/dispatch.test.mjs), [Codex](../integrations/bb/tests/codex.test.mjs), [UI](../integrations/bb/tests/ui.test.mjs) |
 | [BB exposure review](specs/bb-exposure/spec.md) | Event coverage, history, grouping, one-time sends, dismissal, temporary reveal, mentions and Side Chat | [Audit](../integrations/bb/tests/dispatch.test.mjs), [masked context](../integrations/bb/tests/explain.test.mjs), [review UI](../integrations/bb/tests/ui.test.mjs) |
+| [Finding vault](specs/finding-vault/spec.md) | CLI capture, encrypted storage, cleanup, BB migration and review | [CLI](../tests/guards.rs), [vault](../tests/test_vault.py), [BB](../integrations/bb/tests/vault.test.mjs), [controls](../integrations/bb/tests/ui.test.mjs) |
+| [Vault access](specs/vault-access/spec.md) | File keys, reader challenges, device source, revocation and reset | [Terminal and rotation](../tests/test_vault.py), [CryptoKit interop](../integrations/apple/Verification/Check.swift), [reader tests](../integrations/apple/Tests/ReaderTests/Interop.swift) |
 | [Local worker](specs/local-worker/spec.md) | Worker API v1, reference client, mail, masking, transports and daemon commands | [Worker contract](../tests/test_contract.py), [daemon](../tests/test_daemon.py), [CLI](../tests/guards.rs) |
 | [Model API](specs/model-api/spec.md) | Model API v1, adapter options, profiles, decoding, prediction ranges and failures | [Wire contract](../tests/test_model_api.py), [adapters](../tests/test_adapters.py), [decoding](../tests/test_decoding.py) |
 
@@ -48,3 +50,8 @@ structure. Neither establishes that every scenario has an automated test.
   real model quality or exercise every container and hardware combination.
 - The [Git review backlog](../docs/backlog.md) tracks stale requests and
   limits of local account trust. Approval tests cannot prove human presence.
+
+- Apple clients ship as experimental source. Physical Secure Enclave,
+  Touch ID and Face ID checks, signed distribution, live SSH deployment
+  and focus transitions on real devices remain unverified (Beads apg-cxk).
+  Synthetic interoperability uses software keys and local pipes.

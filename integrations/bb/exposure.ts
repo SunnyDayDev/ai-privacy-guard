@@ -179,6 +179,7 @@ function sourceFor(key: string, fallback: Source): Source {
 export function eventView(event: Event) {
   const references = new Set<string>();
   const fields: string[] = [];
+  const boundaries: [number, number][] = [];
   const messages: { start: number; end: number; text: string }[] = [];
   const lines: { start: number; end: number; line: number; source: Source }[] =
     [];
@@ -194,6 +195,7 @@ export function eventView(event: Event) {
       lines.push({ start: offset, end, line: line++, source });
       offset = end + 1;
     }
+    boundaries.push([start, offset - 1]);
     if (source === "Message") messages.push({ start, end: offset - 1, text });
   }
   function visit(value: unknown, source: Source) {
@@ -254,6 +256,7 @@ export function eventView(event: Event) {
     text: fields.join("\n"),
     messages,
     references,
+    boundaries,
     lines,
     size: offset - 1,
   };

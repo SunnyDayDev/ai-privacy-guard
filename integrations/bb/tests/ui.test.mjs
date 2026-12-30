@@ -453,6 +453,14 @@ test("side chat renders a hidden finding inside a reply and reveals only the mat
   assert.ok(!slot.container.textContent.includes("nearby"));
   fireEvent(dom.window, new dom.window.Event("blur"));
   assert.equal(button.textContent, "");
+  current = { ...issue, uuid: id, vault: "sealed" };
+  await act(async () => button.click());
+  assert.equal(button.textContent, "Reader · match:" + id);
+  assert.equal(reads, 1);
+  assert.deepEqual(readMention(pill), original);
+  fireEvent(dom.window, new dom.window.Event("blur"));
+  assert.equal(button.textContent, "");
+  current = issue;
   const delay = Promise.withResolvers();
   pending = delay.promise;
   await act(async () => button.click());
@@ -1995,4 +2003,137 @@ test("notify shows incomplete dispatch separately from a clean audit", async (t)
   await view.findByText(/Dispatch inspection incomplete/);
   view.getByText(/Notify only/);
   view.getByText("Checked through event 7");
+});
+
+test("vault adoption, preview cancellation and protected handoff never read the event", async (t) => {
+  const { app, renderSlot, fireEvent } = await setup(t);
+  const vault = crypto.randomUUID(),
+    uuid = "7d87f578-a133-50bf-8056-69f43cabe741";
+  const calls = [];
+  let reads = 0;
+  const slot = renderSlot(
+    app.tabs[0],
+    { threadId: "private", environment: null },
+    {
+      rpc: {
+        report: () => ({
+          cursor: 1,
+          incomplete: false,
+          issues: [
+            {
+              seq: 1,
+              kind: "token",
+              group: 0,
+              uuid,
+              vault: "sealed",
+              location: {
+                source: "Message",
+                eventId: "e",
+                line: 1,
+                start: 1,
+                end: 3,
+                size: 5,
+              },
+            },
+          ],
+        }),
+        vault: ({ action }) => {
+          calls.push(action);
+          return {
+            id: vault,
+            status: "enabled",
+            adopted: calls.includes("adopt"),
+            session: vault,
+            ...(action === "preview"
+              ? {
+                  count: 1,
+                  sessions: 1,
+                  scope: "all",
+                  includesOtherOrigins: true,
+                  token: crypto.randomUUID(),
+                }
+              : {}),
+          };
+        },
+      },
+      sdk: {
+        threads: {
+          events: {
+            list: async () => {
+              reads++;
+              return [];
+            },
+          },
+        },
+      },
+    },
+  );
+  t.after(() => slot.unmount());
+  fireEvent.click(await slot.findByText("Finding vault"));
+  fireEvent.click(await slot.findByText("Adopt this thread"));
+  fireEvent.click(await slot.findByText("Confirm adoption"));
+  fireEvent.click(await slot.findByText("Preview cleanup"));
+  await slot.findByText(/includes non-BB/i);
+  fireEvent.click(slot.getByText("Cancel"));
+  assert.deepEqual(calls, ["status", "adopt", "preview"]);
+  fireEvent.click(slot.getByLabelText("Reveal occurrence 1 for 10s"));
+  await slot.findByText(uuid);
+  assert.equal(reads, 0);
+});
+
+test("vault setup and maintenance discard stale targets and disable paused capture", async (t) => {
+  const { app, renderSlot, fireEvent } = await setup(t);
+  let configured = false,
+    preview;
+  const id = crypto.randomUUID(),
+    session = crypto.randomUUID();
+  const slot = renderSlot(
+    app.tabs[0],
+    { threadId: "private", environment: null },
+    {
+      rpc: {
+        report: () => ({ issues: [], cursor: 0, incomplete: false }),
+        vault: (input) => {
+          if (!configured) return { status: "unconfigured", adopted: false };
+          if (input.action === "preview") {
+            preview = input;
+            return {
+              status: "paused",
+              adopted: true,
+              id: crypto.randomUUID(),
+              token: crypto.randomUUID(),
+            };
+          }
+          return {
+            status: "paused",
+            adopted: true,
+            id,
+            session,
+            recipients: [{ verified: true, fingerprint: "a".repeat(64) }],
+          };
+        },
+      },
+    },
+  );
+  t.after(() => slot.unmount());
+  fireEvent.click(await slot.findByText("Finding vault"));
+  await slot.findByText(/Not configured/);
+  assert.equal(slot.queryByText("Adopt this thread"), null);
+  configured = true;
+  fireEvent.click(slot.getByText("Refresh vault"));
+  assert.equal((await slot.findByText("Capture history")).disabled, true);
+  await slot.findByText("a".repeat(64));
+  fireEvent.change(slot.getByLabelText("Cleanup scope"), {
+    target: { value: "age" },
+  });
+  fireEvent.change(slot.getByLabelText("Days"), { target: { value: "0" } });
+  assert.equal(slot.getByText("Preview cleanup").disabled, true);
+  fireEvent.change(slot.getByLabelText("Cleanup scope"), {
+    target: { value: "session" },
+  });
+  fireEvent.click(slot.getByText("Preview cleanup"));
+  await slot.findByText(/Vault unavailable or changed/);
+  assert.equal(slot.queryByText("Confirm cleanup"), null);
+  assert.deepEqual(preview.scope, { session });
+  assert.equal(preview.vault, id);
 });

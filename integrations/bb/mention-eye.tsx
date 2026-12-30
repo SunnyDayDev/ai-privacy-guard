@@ -56,6 +56,14 @@ function InlineValue({
         !matchesFindingReference(result.source, result.issue, reference.id)
       )
         throw new Error("Review unavailable");
+      if (result.issue.vault) {
+        setValue(
+          result.issue.vault === "sealed" && result.issue.uuid
+            ? "Reader · match:" + result.issue.uuid
+            : null,
+        );
+        return;
+      }
       const match = await readMatch(
         sdk,
         result.source,

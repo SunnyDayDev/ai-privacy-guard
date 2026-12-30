@@ -35,9 +35,8 @@ import {
   type ReviewDecision,
 } from "./review.ts";
 
-type StoredReport = Omit<Report, "issues"> & {
-  issues: (Omit<Issue, "group" | "generation"> & { tag?: string })[];
-};
+import * as vault from "./vault.ts";
+import type { StoredReport, SubmissionEvent } from "./vault.ts";
 
 function emptyReport(incomplete: boolean): StoredReport {
   return { cursor: 0, issues: [], incomplete, legacyTruncated: false };
@@ -92,17 +91,38 @@ export default function plugin(bb: BbPluginApi) {
   const groupMatches = createGrouper();
   let database: ReturnType<typeof createFindingStore> | undefined;
   const store = () => (database ??= createFindingStore(bb.storage));
-  async function read(id: string): Promise<StoredReport> {
+  const storage = vault.bridge(bb.storage.kv);
+  const migrating = new Set<string>();
+  async function readLegacy(id: string): Promise<StoredReport> {
     const report = await store().get<StoredReport>(`thread:${id}`);
     if (!report) return emptyReport(false);
     // Only older reports could have lost neighbors from their first event.
     report.legacyTruncated ??= report.issues.length === 200;
     return report;
   }
+  async function archived(source: string, reference: string, legacy = false) {
+    const state = await storage.get(source);
+    if (
+      state &&
+      legacy &&
+      state.report.withheld?.includes(Number(reference.split(":")[1]))
+    )
+      throw new Error("Partial history");
+    if (state)
+      return state.history.find((i) =>
+        legacy
+          ? matchesFindingReference(source, i, reference)
+          : i.uuid === reference,
+      );
+    return legacy
+      ? store().legacy(source, reference)
+      : store().byId(source, reference);
+  }
   async function occurrence(source: string, uuid: string) {
     const report = await reportFor(source);
     return (
-      report.issues.find((i) => i.uuid === uuid) ?? store().byId(source, uuid)
+      report.issues.find((i) => i.uuid === uuid) ??
+      (await archived(source, uuid))
     );
   }
   async function mentionFinding({ reference }: { reference: string }) {
@@ -113,7 +133,7 @@ export default function plugin(bb: BbPluginApi) {
     // rescan that happens to start at the same byte.
     const issue = uuid
       ? await occurrence(source, uuid)
-      : (store().legacy(source, reference) ??
+      : ((await archived(source, reference, true)) ??
         (await reportFor(source)).issues.find((i) =>
           matchesFindingReference(source, i, reference),
         ));
@@ -141,7 +161,7 @@ export default function plugin(bb: BbPluginApi) {
   const notifications = new Notifications((id) =>
     bb.realtime.publish("reports", { id }),
   );
-  async function decisions(id: string) {
+  async function legacyDecisions(id: string) {
     const rows =
       (await store().get<(string | [string, ReviewDecision])[]>(
         `hidden:${id}`,
@@ -150,7 +170,7 @@ export default function plugin(bb: BbPluginApi) {
     // Older reports stored only locations. User messages may be send-once
     // receipts, so they cannot safely seed repeat dismissals.
     if (rows.some((row) => typeof row === "string")) {
-      const report = await read(id);
+      const report = await readLegacy(id);
       const manual = new Set(
         report.issues
           .filter((i) => i.location && i.location.source !== "Message")
@@ -179,14 +199,26 @@ export default function plugin(bb: BbPluginApi) {
     update: (entries: Map<string, ReviewDecision>) => boolean,
   ) {
     const op = writes.then(async () => {
-      const entries = await decisions(id);
-      if (update(entries)) await store().set(`hidden:${id}`, [...entries]);
+      const state = await storage.get(id);
+      const entries = state?.decisions ?? (await legacyDecisions(id));
+      if (update(entries)) {
+        if (state) await storage.save(id, state);
+        else await store().set(`hidden:${id}`, [...entries]);
+      }
     });
     writes = op.catch(() => {});
     return op;
   }
+  const epochs = new Map<string, string>();
   async function reportFor(id: string, includeIds = true): Promise<Report> {
-    const [report, entries] = await Promise.all([read(id), decisions(id)]);
+    const state = await storage.get(id);
+    if (state?.epoch && epochs.get(id) !== state.epoch) {
+      explanations.invalidate(id);
+      epochs.set(id, state.epoch);
+    }
+    const [report, entries] = state
+      ? ([state.report, state.decisions] as const)
+      : await Promise.all([readLegacy(id), legacyDecisions(id)]);
     // Group numbers are report-local. Occurrence UUIDs survive rescans.
     const groups = new Map<string, number>();
     const generations = new Map<string, number>();
@@ -211,7 +243,7 @@ export default function plugin(bb: BbPluginApi) {
     };
   }
   async function mark(id: string, keys: string[], hide: boolean) {
-    const report = await read(id);
+    const report = await reportFor(id);
     const available = new Set(report.issues.map(issueKey));
     if (keys.length > available.size || !keys.every((k) => available.has(k)))
       throw new Error("Report changed");
@@ -391,12 +423,17 @@ export default function plugin(bb: BbPluginApi) {
     }
   });
 
+  const deletions = setInterval(
+    () => void storage.retry().catch(() => {}),
+    60000,
+  );
   let disposed = false;
   const deletedDuringAudit = new Set<string>();
   const active = new Set<string>(),
     pending = new Set<string>(),
     rescans = new Set<string>();
   bb.onDispose(() => {
+    clearInterval(deletions);
     clearInterval(sweep);
     disposed = true;
     notifications.clear();
@@ -404,7 +441,12 @@ export default function plugin(bb: BbPluginApi) {
     pending.clear();
     rescans.clear();
   });
-  async function audit(id: string, reset = false) {
+  async function audit(id: string, reset = false, backfill = false) {
+    if (migrating.has(id)) {
+      pending.add(id);
+      return false;
+    }
+    if (backfill && active.has(id)) return false;
     if (active.has(id)) {
       if (reset) rescans.add(id);
       pending.add(id);
@@ -413,13 +455,16 @@ export default function plugin(bb: BbPluginApi) {
     active.add(id);
     const cancelled = () => disposed || deletedDuringAudit.has(id);
     try {
-      let report = await read(id);
+      let state = await storage.get(id);
+      let report = state?.report ?? (await readLegacy(id));
+      const enabled = state && (await vault.status()).status === "enabled";
       let restart = reset;
       do {
         if (cancelled()) return false;
         pending.delete(id);
         if (rescans.delete(id) || restart) {
-          if (report.issues.length) store().remember(id, report.issues);
+          if (!state && report.issues.length)
+            store().remember(id, report.issues);
           restart = false;
           report = emptyReport(true);
           reset = true;
@@ -445,6 +490,17 @@ export default function plugin(bb: BbPluginApi) {
           ? await localProject(current.environmentId)
           : undefined;
         const muted = new Set<string>();
+        const captures: SubmissionEvent[] = [];
+        const survivors = new Set(
+          state && state.cut
+            ? [...state.history, ...state.report.issues].map(issueKey)
+            : [],
+        );
+        if (
+          backfill &&
+          (!enabled || !config.enabled || config.auditMode === "off")
+        )
+          throw new Error();
         for (const row of events) {
           if (cancelled()) return false;
           try {
@@ -469,6 +525,7 @@ export default function plugin(bb: BbPluginApi) {
               else if (scope) delete report.invalidExceptions;
               if (decision.fallback)
                 report.fallbacks = (report.fallbacks ?? 0) + 1;
+              const hits: SubmissionEvent["hits"] = [];
               const approved = receipts.match(id, row.seq, row.type, view);
               for (const { hit, tag } of groupMatches(
                 id,
@@ -482,7 +539,27 @@ export default function plugin(bb: BbPluginApi) {
                   seq: row.seq,
                   location: locate(view, hit),
                 };
+                if (
+                  state &&
+                  !backfill &&
+                  row.seq <= state.cut &&
+                  !survivors.has(issueKey(issue))
+                )
+                  continue;
                 report.issues.push(issue);
+                if (
+                  state &&
+                  enabled &&
+                  (backfill || row.seq > state.seen) &&
+                  issue.location
+                ) {
+                  const field = view.boundaries.find(
+                    ([a, b]) => hit.start >= a && hit.end <= b,
+                  );
+                  if (field)
+                    hits.push({ issue, field, decision: hit.decision });
+                  else report.storageIncomplete = true;
+                }
                 if (
                   approved &&
                   hit.start >= approved.start &&
@@ -490,6 +567,11 @@ export default function plugin(bb: BbPluginApi) {
                 )
                   muted.add(issueKey(issue));
               }
+              if (hits.length)
+                captures.push({
+                  text: Buffer.from(view.text).toString(),
+                  hits,
+                });
             }
           } catch {
             report.issues.push({ kind: "incomplete", seq: row.seq });
@@ -498,7 +580,8 @@ export default function plugin(bb: BbPluginApi) {
         }
         if (cancelled()) return false;
         if (events.length === 50) pending.add(id);
-        if (events.length && report.issues.length)
+        if (state) applyDismissals(report.issues, muted, state.decisions);
+        else if (events.length && report.issues.length)
           await updateDecisions(
             id,
             (entries) =>
@@ -509,14 +592,26 @@ export default function plugin(bb: BbPluginApi) {
         if (!events.length && !reset && !report.incomplete) continue;
         report.incomplete = pending.has(id);
         if (cancelled()) return false;
-        await store().set(`thread:${id}`, report);
+        if (state) {
+          state.report = report;
+          const version = await storage.save(id, state, captures, backfill);
+          if (cancelled()) return false;
+          state = await storage.get(id);
+          if (!state || state.version !== version) throw new Error();
+          report = state.report;
+        } else await store().set(`thread:${id}`, report);
         bb.realtime.publish("reports", { id });
       } while (pending.has(id) && !disposed);
       return true;
     } catch {
       // Never replace a report whose outgoing coordinates failed to persist.
       if (cancelled()) return false;
-      const previous = await read(id);
+      if (await storage.lookup(id)) {
+        storage.failed.add(id);
+        bb.realtime.publish("reports", { id });
+        return false;
+      }
+      const previous = await readLegacy(id);
       if (!cancelled()) {
         await store().set(`thread:${id}`, { ...previous, incomplete: true });
         bb.realtime.publish("reports", { id });
@@ -528,12 +623,14 @@ export default function plugin(bb: BbPluginApi) {
     }
   }
   bb.events.on("thread.deleted", async ({ thread: { id } }) => {
-    if (active.has(id)) deletedDuringAudit.add(id);
+    if (active.has(id) || migrating.has(id)) deletedDuringAudit.add(id);
     pending.delete(id);
     rescans.delete(id);
     fallbackThreads.delete(id);
+    epochs.delete(id);
     notifications.forget(id);
     await writes;
+    await storage.forget(id).catch(() => {});
     await store().forget(id);
   });
   bb.events.on("experimental_thread.events", async ({ thread }) => {
@@ -589,7 +686,116 @@ export default function plugin(bb: BbPluginApi) {
       throw new Error("Environment changed");
     return { env, thread };
   }
+  async function adopt(id: string, target: string) {
+    if (active.has(id) || migrating.has(id)) throw new Error();
+    migrating.add(id);
+    try {
+      await writes;
+      const marker = await storage.lookup(id);
+      if (marker && (marker.vault !== target || marker.phase === "delete"))
+        throw new Error();
+      if (marker?.phase === "ready") return;
+      await storage.set(id, { vault: target, phase: "import" });
+      if (!(await storage.get(id, true))) {
+        const report = await readLegacy(id);
+        const thread = await bb.sdk.threads.get({ threadId: id });
+        if (thread.id !== id) throw new Error();
+        // The SDK exposes the tip only through list. Discard the payload
+        // without inspecting it or forwarding anything but the sequence.
+        const tip = (
+          await bb.sdk.threads.events.list({
+            threadId: id,
+            limit: 1,
+            order: "desc",
+          })
+        ).reduce((n, e) => Math.max(n, e.seq), report.cursor);
+        const history = store().all(id);
+        const decisions = await legacyDecisions(id);
+        if (deletedDuringAudit.has(id)) throw new Error();
+        const version = await storage.save(id, {
+          vault: target,
+          seen: Math.max(tip, report.cursor),
+          cut: 0,
+          report,
+          history,
+          decisions,
+        });
+        const checked = await storage.get(id, true);
+        if (
+          !checked ||
+          checked.version !== version ||
+          checked.report.cursor !== report.cursor ||
+          checked.report.issues.length !== report.issues.length ||
+          checked.history.length !== history.length ||
+          checked.decisions.size !== decisions.size
+        )
+          throw new Error();
+      }
+      if (deletedDuringAudit.has(id)) throw new Error();
+      await store().forget(id);
+      if (deletedDuringAudit.has(id)) throw new Error();
+      await storage.set(id, { vault: target, phase: "ready" });
+      explanations.invalidate(id);
+    } finally {
+      migrating.delete(id);
+      if (deletedDuringAudit.delete(id))
+        await storage.forget(id).catch(() => {});
+      else if (pending.has(id)) void audit(id);
+    }
+  }
   bb.rpc.register(rpc, {
+    async vault(input, { experimental_caller }) {
+      try {
+        if (experimental_caller.kind !== "client") throw new Error();
+        const { id, action } = input;
+        const info = await vault.status();
+        if (action !== "status" && (!info.id || info.id !== input.vault))
+          throw new Error();
+        if (action === "status") await storage.retry();
+        let result = {};
+        if (action === "adopt") await adopt(id, input.vault!);
+        if (action === "backfill") {
+          const config = await settings.get();
+          if (
+            !config.enabled ||
+            config.auditMode === "off" ||
+            info.status !== "enabled" ||
+            (await storage.lookup(id))?.phase !== "ready" ||
+            !(await audit(id, true, true))
+          )
+            throw new Error();
+        }
+        if (action === "preview" || action === "confirm") {
+          if (action === "preview" ? !input.scope : !input.token)
+            throw new Error();
+          result = await vault.clear(input);
+        }
+        if (action !== "status") bb.realtime.publish("reports", { id });
+        const marker = await storage.lookup(id);
+        if (marker && marker.vault !== info.id) throw new Error();
+        const state =
+          marker?.phase === "ready" ? await storage.get(id) : undefined;
+        return {
+          status: info.status,
+          ...(info.id && { id: info.id, recipients: info.recipients }),
+          ...result,
+          adopted: !!state,
+          pending: marker?.phase === "import",
+          ...(state?.session && { session: state.session }),
+          incomplete:
+            !!state &&
+            (state.report.incomplete ||
+              state.report.storageIncomplete ||
+              state.report.issues.some(
+                (i) => i.kind === "incomplete" || i.vault === "metadata",
+              )),
+        };
+      } catch {
+        throw new Error(
+          "Vault unavailable or changed. Refresh Privacy and try again.",
+        );
+      }
+    },
     async openCodex(target, { experimental_caller, experimental_signal }) {
       try {
         if (experimental_caller.kind !== "client") throw new Error();

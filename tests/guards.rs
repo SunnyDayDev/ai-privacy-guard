@@ -1683,3 +1683,235 @@ fn notify_requires_an_explicit_valid_personal_selection() {
         "# keep this\n"
     );
 }
+
+#[test]
+fn no_vault_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let input = "token=SyntheticCanary";
+    let scan = run(d, &["scan"], input);
+    assert_eq!(scan.status.code(), Some(1));
+    let event = json!({"hook_event_name":"UserPromptSubmit","prompt":input});
+    let hook = run(
+        d,
+        &["hook", "codex", "UserPromptSubmit"],
+        &event.to_string(),
+    );
+    let reply: Value = serde_json::from_slice(&hook.stdout).unwrap();
+    assert_eq!(reply["decision"], "block");
+    assert!(git(d, &["init", "-q"]).status.success());
+    std::fs::write(d.join("sample"), input).unwrap();
+    assert!(git(d, &["add", "sample"]).status.success());
+    assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(1));
+    assert!(!d.join(".config/ai-privacy-guard/vault").exists());
+}
+
+fn vault_ok(dir: &Path, args: &[&str]) -> Value {
+    let out = run(dir, &[&["vault"][..], args].concat(), "");
+    assert!(
+        out.status.success(),
+        "vault {} failed: {}",
+        args[0],
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn setup_vault(dir: &Path) {
+    let keys = vault_ok(
+        dir,
+        &[
+            "keygen",
+            "--public-key",
+            "reader.pub",
+            "--private-key",
+            "reader.key",
+        ],
+    );
+    let fingerprint = keys["fingerprint"].as_str().unwrap();
+    assert_eq!(fingerprint.len(), 64);
+    let status = vault_ok(
+        dir,
+        &[
+            "init",
+            "--public-key",
+            "reader.pub",
+            "--confirm",
+            fingerprint,
+        ],
+    );
+    assert_eq!(status["status"], "enabled");
+}
+
+#[test]
+fn record_with_public_key_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_vault(d);
+    let reader = tempfile::tempdir().unwrap();
+    std::fs::rename(d.join("reader.key"), reader.path().join("key")).unwrap();
+    let input = "🔒 password='SyntheticCanary'";
+    let plain = run(d, &["scan"], input);
+    assert_eq!(vault_ok(d, &["list"])["records"], json!([]));
+    let capture = run(d, &["scan", "--record"], input);
+    assert_eq!(capture.status.code(), Some(1));
+    assert_eq!(capture.stdout, plain.stdout);
+    assert!(capture.stderr.is_empty());
+    let page = vault_ok(d, &["list"]);
+    let rows = page["records"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["category"], "credential");
+    assert_eq!(rows[0]["origin"], "scan");
+    assert_eq!(rows[0]["evidence"], true);
+    for f in std::fs::read_dir(d.join(".config/ai-privacy-guard/vault")).unwrap() {
+        let path = f.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(path).unwrap();
+            for hidden in ["SyntheticCanary", "credential", "password="] {
+                assert!(!bytes.windows(hidden.len()).any(|s| s == hidden.as_bytes()));
+            }
+        }
+    }
+}
+
+#[test]
+fn vault_status_and_unsafe_storage() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    assert_eq!(vault_ok(d, &["status"])["status"], "unconfigured");
+    setup_vault(d);
+    assert_eq!(vault_ok(d, &["disable"])["status"], "paused");
+    assert_eq!(vault_ok(d, &["enable"])["status"], "enabled");
+    assert!(
+        !run(d, &["vault", "list", "--limit", "101"], "")
+            .status
+            .success()
+    );
+    assert!(
+        !run(
+            d,
+            &[
+                "vault",
+                "keygen",
+                "--public-key",
+                "reader.pub",
+                "--private-key",
+                "reader.key"
+            ],
+            ""
+        )
+        .status
+        .success()
+    );
+    let root = d.join(".config/ai-privacy-guard/vault");
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(run(d, &["vault", "list"], "").status.code(), Some(2));
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = root.join("vault.redb");
+    std::fs::rename(&file, root.join("other")).unwrap();
+    std::os::unix::fs::symlink(root.join("other"), &file).unwrap();
+    assert_eq!(run(d, &["vault", "list"], "").status.code(), Some(2));
+}
+
+#[test]
+fn vault_protocol() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_vault(d);
+    let id = uuid::Uuid::new_v4();
+    let frame = json!({"version":1,"id":id,"op":"list","params":{"limit":5}});
+    let call = |v: &Value| run(d, &["vault", "request"], &v.to_string());
+    let ok = call(&frame);
+    assert!(ok.status.success());
+    let reply: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(reply["id"], json!(id));
+    assert_eq!(reply["result"]["records"], json!([]));
+    for (field, val) in [
+        ("version", json!(2)),
+        ("id", json!("bad")),
+        ("op", json!("shell")),
+        ("params", json!({"secret":"SyntheticCanary"})),
+        ("other", json!(1)),
+    ] {
+        let mut bad = frame.clone();
+        bad[field] = val;
+        assert_eq!(call(&bad).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn vault_adapter_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let input = "token=SyntheticCanary";
+    let missed = run(d, &["scan", "--record"], input);
+    assert_eq!(missed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missed.stderr).contains("record"));
+    setup_vault(d);
+    for mode in ["block", "notify"] {
+        run(d, &["mode", mode], "");
+        for host in ["codex", "claude"] {
+            for (event, field) in [
+                ("UserPromptSubmit", "prompt"),
+                ("PreToolUse", "tool_input"),
+                ("PostToolUse", "tool_response"),
+            ] {
+                let data = json!({"hook_event_name":event,"session_id":"abc","tool_name":"Bash",field:input});
+                let out = run(d, &["hook", host, event], &data.to_string());
+                assert!(out.status.success());
+                assert!(!String::from_utf8_lossy(&out.stdout).contains("recording failed"));
+            }
+        }
+    }
+    let rows = vault_ok(d, &["list"]);
+    assert_eq!(rows["records"].as_array().unwrap().len(), 12);
+    let first = vault_ok(d, &["list", "--limit", "1"]);
+    assert_eq!(
+        vault_ok(d, &["list", "--cursor", first["next"].as_str().unwrap()])["records"]
+            .as_array()
+            .unwrap()
+            .len(),
+        11
+    );
+    assert!(git(d, &["init", "-q"]).status.success());
+    std::fs::write(d.join("sample"), input).unwrap();
+    assert!(git(d, &["add", "sample"]).status.success());
+    for (mode, code) in [("notify", 0), ("block", 1)] {
+        run(d, &["mode", mode], "");
+        assert_eq!(run(d, &["git", "staged"], "").status.code(), Some(code));
+    }
+    assert_eq!(
+        vault_ok(d, &["list"])["records"].as_array().unwrap().len(),
+        14
+    );
+    assert!(
+        !run(
+            d,
+            &["vault", "list", "--cursor", first["next"].as_str().unwrap()],
+            ""
+        )
+        .status
+        .success()
+    );
+}
+
+#[test]
+fn vault_retry_does_not_replace_a_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    setup_vault(d);
+    let agent = |value: &str| {
+        let data = json!({"hook_event_name":"PostToolUse","session_id":"same","event_id":"event1","tool_response":{"content":format!("token={value}"),"other":"keep out"}});
+        let out = run(d, &["hook", "codex", "PostToolUse"], &data.to_string());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    for _ in 0..2 {
+        assert!(!agent("SyntheticCanary").contains("recording failed"));
+    }
+    assert!(agent("SyntheticCanarY").contains("recording failed"));
+    assert_eq!(
+        vault_ok(d, &["list"])["records"].as_array().unwrap().len(),
+        1
+    );
+}

@@ -1,14 +1,16 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-mkdir -p target/release-assets
-export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+out=${APG_RELEASE_DIR:-target/release-assets}
+mkdir -p "$out"
+sep=$(printf '\037')
+flags="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo${sep}--remap-path-prefix=$PWD=/source"
 for target in "$@"; do
     case "$target" in
-        *linux-musl) linker="-Clinker=rust-lld" ;;
+        *linux-musl) linker="${sep}-Clinker=rust-lld" ;;
         *apple-darwin) linker="" ;;
         *) exit 2 ;;
     esac
-    RUSTFLAGS="$RUSTFLAGS $linker" cargo build --locked --release --target "$target"
-    cp "target/$target/release/privacy-guard" "target/release-assets/privacy-guard-$target"
+    CARGO_ENCODED_RUSTFLAGS="$flags$linker" cargo build --locked --release --target "$target"
+    cp "target/$target/release/privacy-guard" "$out/privacy-guard-$target"
 done

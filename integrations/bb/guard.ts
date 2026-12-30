@@ -73,7 +73,7 @@ export function execute(
         },
         timeout,
         killSignal: "SIGKILL",
-        maxBuffer: 1024 * 1024,
+        maxBuffer: args[0] === "vault" ? 4194304 : 1024 * 1024,
         encoding: "utf8",
       },
       (err, stdout) => {
