@@ -21,7 +21,7 @@ BB MUST allow separate policies and failure handling for dispatch and audit with
 
 - **WHEN** model inspection fails with rules fallback selected
 - **THEN** built-in rules decide and degraded coverage is visible
-- **AND** with strict failure handling the send stops or the event is marked incomplete
+- **AND** with strict failure handling block mode stops the send, notify warns about incomplete dispatch inspection and audit marks the event incomplete
 
 #### Scenario: Check every message with the model and strong rules
 
@@ -112,7 +112,7 @@ the coverage actually obtained and the availability of the current report.
 #### Scenario: Select a detector strategy
 
 - **WHEN** automatic checks are enabled
-- **THEN** Context displays the separate send and audit choices and warns that attachments go unchecked
+- **THEN** Context displays the enforcement mode and separate send and audit choices and warns that attachments go unchecked
 - **AND** either surface can use the configured CLI, isolated rules or model, a combination, or no detector
 - **AND** in either-detector mode rule Findings take precedence over overlapping model predictions and disjoint predictions survive
 - **AND** reverse confirmation keeps overlapping rules and optionally strong rules, without reporting independent model-only matches
@@ -142,7 +142,7 @@ Submissions MUST distinguish a dispatch attempt from a recorded exposure.
 
 - **WHEN** the user switches from Context to Submissions
 - **THEN** the plugin shows recent attributed decisions for the current project across its threads, newest first
-- **AND** the user can distinguish a block, incomplete inspection, exception applied and invalid exception settings
+- **AND** the user can distinguish a block, a non-blocking warning, incomplete inspection, exception applied and invalid exception settings
 - **AND** available metadata includes time, plugin, operation, category, line and preset labels without message text
 - **AND** loading, empty and unavailable history have distinct displays with no underlying diagnostic text
 - **AND** the list is limited to entries from the last 15 minutes within the latest 64 decisions across projects and clears on plugin restart

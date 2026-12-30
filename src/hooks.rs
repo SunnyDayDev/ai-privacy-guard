@@ -1,4 +1,4 @@
-use crate::{Host, Scanner};
+use crate::{Host, Scanner, setup::Mode};
 use serde_json::{Value, json};
 
 fn check(data: &Value, event: &str) -> Result<Option<&'static str>, ()> {
@@ -49,9 +49,15 @@ fn collect_strings(v: &Value, out: &mut String) {
     }
 }
 
-pub fn handle(host: Host, event: &str, data: Result<Value, ()>) -> Value {
+pub fn handle(host: Host, event: &str, data: Result<Value, ()>, mode: Mode) -> Value {
     let message = match data.as_ref().map_err(|_| ()).and_then(|d| check(d, event)) {
         Ok(None) => return json!({}),
+        Ok(Some(kind)) if mode == Mode::Notify => {
+            return json!({"systemMessage":format!("Privacy Guard detected {kind}. Notify only.")});
+        }
+        Err(_) if mode == Mode::Notify => {
+            return json!({"systemMessage":"Privacy Guard inspection incomplete. Notify only."});
+        }
         Ok(Some(kind)) => format!("Privacy Guard detected {kind}. Remove the value and retry."),
         Err(_) => {
             "Privacy Guard could not complete inspection. Check local configuration.".to_owned()

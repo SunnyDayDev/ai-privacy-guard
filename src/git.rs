@@ -1,7 +1,10 @@
 mod delta;
 pub mod policy;
 pub mod review;
-use crate::{Decision, Scanner, decide};
+use crate::{
+    Decision, Scanner, decide,
+    setup::{self, Mode},
+};
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -134,10 +137,26 @@ fn revisions() -> Result<Revisions, ()> {
 }
 
 pub fn check(staged: bool) -> Result<u8, ()> {
+    let mode = setup::mode(None)?;
+    let result = inspect(staged, mode);
+    if mode == Mode::Block {
+        return result;
+    }
+    if result.is_err() {
+        eprintln!("Privacy Guard inspection incomplete. Notify only.");
+    }
+    Ok(0)
+}
+
+fn inspect(staged: bool, mode: Mode) -> Result<u8, ()> {
+    let enforcing = mode == Mode::Block;
+    let mut warnings = 0usize;
     let mut scanner = Scanner::load()?;
     let policy = policy::Local::load(&scanner)?;
     let revisions = if staged {
-        review::begin_commit()?;
+        if enforcing {
+            review::begin_commit()?;
+        }
         BTreeMap::from([(git(&["write-tree"])?.trim().to_owned(), vec![None])])
     } else {
         revisions()?
@@ -145,7 +164,7 @@ pub fn check(staged: bool) -> Result<u8, ()> {
     let mut batch = review::Batch::default();
     let mut warned = false;
     for (rev, targets) in &revisions {
-        let binding = if staged {
+        let binding = if staged && enforcing {
             Some(review::staged_binding(rev)?)
         } else {
             None
@@ -167,6 +186,10 @@ pub fn check(staged: bool) -> Result<u8, ()> {
                 file.additions()?
             };
             if restricted && (file.new_path || !lines.is_empty()) {
+                if !enforcing {
+                    warnings += 1;
+                    continue;
+                }
                 eprintln!(
                     "Privacy Guard blocked a restricted path (entry {}).",
                     index + 1
@@ -178,6 +201,10 @@ pub fn check(staged: bool) -> Result<u8, ()> {
             }
             let (text, offsets) = delta::inspection_text(lines);
             let hits = scanner.scan(&text, true)?;
+            if !enforcing {
+                warnings += hits.len();
+                continue;
+            }
             let decision = decide(&hits);
             for h in hits.iter().filter(|h| h.decision == decision).take(5) {
                 let (_, line) = offsets.range(..=h.start).next_back().ok_or(())?;
@@ -224,12 +251,19 @@ pub fn check(staged: bool) -> Result<u8, ()> {
                 )?;
             }
         }
-        if staged
+        if enforcing
+            && staged
             && (git(&["write-tree"])?.trim() != rev
                 || Some(review::staged_binding(rev)?) != binding)
         {
             return Err(());
         }
+    }
+    if !enforcing {
+        if warnings > 0 {
+            eprintln!("Privacy Guard found {warnings} potential exposure(s). Notify only.");
+        }
+        return Ok(0);
     }
     if !batch.finish(staged)? {
         return Ok(1);

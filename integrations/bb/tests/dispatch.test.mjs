@@ -988,3 +988,104 @@ test("MCP audit locates only the fields delivered in the recorded event", async 
   assert.equal(match.source, "Tool output");
   assert.equal(match.line, 2);
 });
+
+test("notify releases BB dispatch before lookup and never reports raw text", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const lookup = Promise.withResolvers();
+  let calls = 0;
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    settings: {
+      enabled: true,
+      enforcement: "notify",
+      dispatchMode: "rules",
+      auditMode: "off",
+    },
+    sdk: {
+      environments: {
+        get: async () => {
+          calls++;
+          return lookup.promise;
+        },
+      },
+      threads: { get: async () => ({ id: "t", projectId: "demo" }) },
+      projects: { list: async () => [{ id: "demo" }] },
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  plugin(bb);
+  const canary = "Synthetic" + "Canary";
+  const send = (text, env = null) =>
+    harness.registrations.hooks["message.dispatch"](
+      makeMessageDispatchHookContext({
+        thread: { id: "t", projectId: "demo", environmentId: env },
+        project: { id: "demo" },
+        origin: "plugin",
+        originPluginId: "example",
+        input: { text, blocks: [{ type: "text", text }] },
+      }),
+    );
+  const report = () => harness.callRpc("report", { id: "t" });
+  const history = () => harness.callRpc("submissions", { id: "t" });
+  const slow = send("ordinary", "slow");
+  const first = await Promise.race([
+    slow,
+    new Promise((resolve) => setTimeout(() => resolve(null), 300)),
+  ]);
+  if (!first) lookup.resolve({ id: "slow", status: "missing" });
+  assert.equal(first?.action, "proceed");
+  assert.equal(calls, 1);
+  assert.equal((await send("Bearer " + canary)).action, "proceed");
+  await t.waitFor(async () =>
+    assert.equal((await report()).dispatchNotice, "finding"),
+  );
+  lookup.reject(new Error("private diagnostic"));
+  await t.waitFor(async () =>
+    assert.equal((await history()).entries[0].outcome, "warned"),
+  );
+  assert.equal((await send("x".repeat(524289))).action, "proceed");
+  await t.waitFor(async () =>
+    assert.equal((await report()).dispatchNotice, "incomplete"),
+  );
+  assert(
+    !JSON.stringify([
+      await report(),
+      await history(),
+      harness.realtimeSignals,
+    ]).includes(canary),
+  );
+  assert.equal((await send("clean")).action, "proceed");
+  await t.waitFor(async () =>
+    assert.equal((await report()).dispatchNotice, undefined),
+  );
+});
+
+test("notify limits concurrent work and drops deleted or disposed replies", async () => {
+  const { Notifications } = await import("../notifications.ts");
+  const changed = [];
+  const notices = new Notifications((id) => changed.push(id));
+  const pending = Promise.withResolvers();
+  let started = 0;
+  const send = (id) =>
+    notices.start(
+      id,
+      async () => {
+        started++;
+        return pending.promise;
+      },
+      (ok) => (ok ? "finding" : "incomplete"),
+    );
+  for (const id of ["first", "second", "third", "fourth", "last"]) send(id);
+  assert.equal(started, 4);
+  assert.equal(notices.get("last"), "incomplete");
+  notices.forget("second");
+  pending.resolve(true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(changed, ["last", "first", "third", "fourth"]);
+  assert.equal(notices.get("second"), undefined);
+  send("late");
+  notices.clear();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(notices.get("late"), undefined);
+  assert.equal(notices.get("first"), undefined);
+});

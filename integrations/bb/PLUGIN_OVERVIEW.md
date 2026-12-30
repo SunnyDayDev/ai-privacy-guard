@@ -1,5 +1,6 @@
 # AI Privacy Guard
 
+Use the Privacy shield to review outbound notifications or block sensitive sends.
 Check outgoing text locally and revisit suspected exposures in Privacy → Context.
 Use Privacy → Git to install hooks and inspect the current folder's requests.
 Review opens a separate tab for the selected commit or push.

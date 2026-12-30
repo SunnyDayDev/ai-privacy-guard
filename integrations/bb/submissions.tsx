@@ -5,6 +5,7 @@ import { categoryLabel } from "./exposure.ts";
 
 const outcomes = {
   blocked: "Blocked",
+  warned: "Warning · allowed",
   incomplete: "Inspection incomplete",
   excepted: "Exception applied",
   invalid: "Invalid bb.toml · exceptions disabled",
@@ -42,8 +43,8 @@ export function Submissions({ id }: { id: string }) {
     <section>
       <h3>Plugin submissions</h3>
       <p>
-        Blocks and exception decisions from this project in the last 15 minutes.
-        A blocked request may have no chat event.
+        Warnings, blocks and exceptions from this project in the last 15
+        minutes. A blocked request may have no chat event.
       </p>
       {!data ? (
         <p>{data === null ? "History unavailable" : "Loading…"}</p>

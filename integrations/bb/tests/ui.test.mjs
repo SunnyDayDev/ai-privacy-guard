@@ -1960,7 +1960,7 @@ test("One shield opens Privacy with keyboard and pointer navigation", async (t) 
   );
   assert.equal(tabs[0].getAttribute("aria-selected"), "true");
   fireEvent.keyDown(tabs[0], { key: "ArrowLeft" });
-  assert.equal(dom.window.document.activeElement, tabs[2]);
+  assert.ok(dom.window.document.activeElement === tabs[2]);
   await slot.findByText(/No ready folders/);
   assert.deepEqual(scope, [{ threadId: "current" }]);
   assert.ok(!slot.queryByText("Possible exposures"));
@@ -1972,4 +1972,27 @@ test("One shield opens Privacy with keyboard and pointer navigation", async (t) 
   assert.ok(!slot.queryByText("Project hooks"));
   fireEvent.keyDown(tabs[1], { key: "Home" });
   await slot.findByText("Possible exposures");
+});
+
+test("notify shows incomplete dispatch separately from a clean audit", async (t) => {
+  const { app, renderSlot } = await setup(t);
+  const view = renderSlot(
+    app.tabs[0],
+    { threadId: "sample", environment: null },
+    {
+      settings: { enabled: true, enforcement: "notify" },
+      rpc: {
+        report: () => ({
+          issues: [],
+          cursor: 7,
+          incomplete: false,
+          dispatchNotice: "incomplete",
+        }),
+      },
+    },
+  );
+  t.after(() => view.unmount());
+  await view.findByText(/Dispatch inspection incomplete/);
+  view.getByText(/Notify only/);
+  view.getByText("Checked through event 7");
 });

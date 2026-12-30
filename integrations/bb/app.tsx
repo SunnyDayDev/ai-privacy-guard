@@ -81,13 +81,20 @@ function useReport(threadId: string) {
 }
 type ThreadProps = { threadId: string; environment: { id: string } | null };
 
+function dispatchWarning(report?: Report) {
+  if (report?.dispatchNotice === "finding")
+    return "Possible secret in last send";
+  if (report?.dispatchNotice === "incomplete")
+    return "Dispatch inspection incomplete";
+}
+
 function Alert({ threadId, environment }: ThreadProps) {
   const report = useReport(threadId),
     panel = usePrivacyPanel(threadId);
   const { inbox } = useInbox(environment?.id, false);
   const pending = inbox?.reviews.filter((r) => !r.approved) ?? [];
   const counts = report && activeCounts(report);
-  const summary = counts && describeCounts(counts);
+  const summary = (counts && describeCounts(counts)) || dispatchWarning(report);
   if (!pending.length && !summary) return null;
   return (
     <div className="apg">
@@ -947,6 +954,10 @@ function ContextPanel({ threadId, destination }: SectionProps) {
         <p>
           {values?.enabled ? (
             <>
+              {values.enforcement === "notify"
+                ? "Notify only"
+                : "Block on findings"}
+              <br />
               Send · {modeName("dispatchMode")}
               <br />
               Audit · {modeName("auditMode")}
@@ -957,6 +968,9 @@ function ContextPanel({ threadId, destination }: SectionProps) {
             "Automatic checks off · enable in plugin settings"
           )}
         </p>
+        {dispatchWarning(report) && (
+          <p role="status">{dispatchWarning(report)} · message allowed</p>
+        )}
         {report?.invalidExceptions && (
           <p role="status">
             Last plugin audit found invalid bb.toml. Personal exceptions were
