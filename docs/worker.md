@@ -47,7 +47,7 @@ a wrapper. See [the executable example](../examples/local-model/README.md).
 Use the CLI and client from the same checkout containing `engine/model_api.py`.
 Stop the existing daemon before upgrading. Get the matching
 release checkout with
-`git clone --branch v0.4.0 --depth 1 https://github.com/SunnyDayDev/ai-privacy-guard.git`.
+`git clone --branch v0.5.0 --depth 1 https://github.com/SunnyDayDev/ai-privacy-guard.git`.
 
 Install Python 3.11+, curl, shasum and local Docker with Compose v2.
 Build the CLI from this checkout. Install the host client for the account

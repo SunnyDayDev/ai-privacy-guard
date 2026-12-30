@@ -14,10 +14,10 @@ macOS or Linux, ARM64 or x86-64. Review [the installer](install.sh) before
 running it. The CLI needs neither Node nor Docker for its built-in rules.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.4.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/SunnyDayDev/ai-privacy-guard/v0.5.0/install.sh | sh
 ```
 
-The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.4.0),
+The installer verifies SHA-256 against the [same GitHub release](https://github.com/SunnyDayDev/ai-privacy-guard/releases/tag/v0.5.0),
 then replaces `~/.local/bin/privacy-guard`. These checks detect download
 corruption. They rely on the integrity of the release account. Binaries
 are not notarized. You can also [build from source](#build-and-test).
@@ -30,7 +30,7 @@ are installed until you choose a folder.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-privacy-guard --version  # privacy-guard 0.4.0
+privacy-guard --version  # privacy-guard 0.5.0
 # From the root of a trusted Git checkout
 privacy-guard init
 privacy-guard status
@@ -591,7 +591,7 @@ Tested with the BB 0.52 SDK (0.6.255). Install the CLI at
 manage projects. You can add the plugin separately with Git on PATH.
 
 ```sh
-bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.4.0 --plugin ai-privacy-guard
+bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.5.0 --plugin ai-privacy-guard
 ```
 
 Open the shield in the thread side panel. Privacy has three tabs for the
@@ -701,6 +701,12 @@ because the header alone cannot identify a key. The comparison key lives
 only in memory. Use **Scan session history** to group older reports or to
 compare matches from before and after a plugin restart.
 
+The event-based eye instructions below apply before vault adoption.
+In an [adopted thread](docs/vault.md#bb-migration-and-rollback), every
+eye instead shows a temporary opaque reference for a registered reader.
+No BB eye reads the source to reveal a protected match. Navigation and
+masked agent review still depend on source events.
+
 Lines refer to individual text fields within the recorded event.
 Use the eye to reveal a numbered snippet and the likely field name for
 ten seconds. The snippet highlights the match on its line with up to two
@@ -782,7 +788,7 @@ values horizontally inside the pill. Clicking the label opens the source
 finding. Copying the mention keeps only the reference.
 The eye reads the source event locally without sending the value to the agent.
 Reply links survive dismissals, rescans and plugin reloads.
-Reveal still requires the original event. Links do not renew agent access.
+Before adoption, reveal requires the original event. Links do not renew agent access.
 The agent still has its usual workspace access. Opening an explanation
 can generate new alerts.
 
@@ -1067,6 +1073,18 @@ The `daemon`
 field is `running`, `stopped`, `disconnected` (the next request attempts to
 reconnect) or `unavailable` (the local socket is unsafe or unresponsive).
 See [connection limits and recovery](docs/worker.md#persistent-connection).
+
+## Encrypted Finding history
+
+The optional [local vault](docs/vault.md) records bounded encrypted
+evidence for the CLI and hooks. Capture starts only after explicit setup.
+Use `privacy-guard vault status` to check availability without creating a
+vault. The CLI manages all keys independently of BB.
+
+In BB, choose **Privacy → Context → Finding vault** to adopt individual
+threads. Legacy reports import as metadata only. See [setup, cleanup,
+reader registration and migration](docs/vault.md) before enabling capture.
+The Apple reader ships as experimental source pending hardware testing.
 
 ## Build and test
 

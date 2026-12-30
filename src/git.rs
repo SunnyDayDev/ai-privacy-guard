@@ -161,6 +161,7 @@ fn inspect(staged: bool, mode: Mode) -> Result<u8, ()> {
     } else {
         revisions()?
     };
+    let invocation = uuid::Uuid::new_v4().to_string();
     let mut batch = review::Batch::default();
     let mut warned = false;
     for (rev, targets) in &revisions {
@@ -201,6 +202,31 @@ fn inspect(staged: bool, mode: Mode) -> Result<u8, ()> {
             }
             let (text, offsets) = delta::inspection_text(lines);
             let hits = scanner.scan(&text, true)?;
+            if !hits.is_empty() {
+                let mut fields = Vec::new();
+                let mut start = 0;
+                let mut last = None;
+                for (&pos, &line) in &offsets {
+                    if last.is_some_and(|prev| line != prev + 1) {
+                        fields.push(start..pos - 1);
+                        start = pos;
+                    }
+                    last = Some(line);
+                }
+                fields.push(start..text.len());
+                let unit = format!("{rev}:{}:{index}", file.oid);
+                let capture = crate::vault::Capture {
+                    origin: "git",
+                    session: Some(&invocation),
+                    event: Some(&unit),
+                    kind: if staged { "staged" } else { "push" },
+                    exposure: false,
+                    fields: &fields,
+                };
+                if !capture.record(&text, &hits, false) {
+                    eprintln!("Privacy Guard vault recording failed.")
+                }
+            }
             if !enforcing {
                 warnings += hits.len();
                 continue;

@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+swiftc -target "$(uname -m)-apple-macosx14.0" -module-cache-path target/swift-modules \
+  integrations/apple/Sources/Reader/VaultReader.swift integrations/apple/Verification/Check.swift \
+  -o target/check-apple-reader
+target/check-apple-reader "$PWD/target/debug/privacy-guard"

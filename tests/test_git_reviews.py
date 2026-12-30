@@ -50,6 +50,25 @@ class GitReview(unittest.TestCase):
         self.assertEqual(request["findings"][0]["line"], 1)
         return request["id"]
 
+    def test_vault_observes_push_without_changing_review(self):
+        def vault(*args):
+            return json.loads(self.invoke(CLI, "vault", *args))
+        public = self.repo.parent / "reader.pub"
+        info = vault("keygen", "--public-key", public, "--private-key", self.repo.parent / "reader.key")
+        vault("init", "--public-key", public, "--confirm", info["fingerprint"])
+        (self.repo / ".env").write_text("restricted")
+        self.invoke("git", "add", ".env")
+        self.invoke("git", "commit", "-qm", "reject", fail=True)
+        self.assertEqual(vault("list")["records"], [])
+        self.invoke("git", "rm", "-qf", ".env")
+        key = self.pending()
+        self.cli("approve", key, "--push-to", "origin/main")
+        self.invoke("git", "commit", "-qm", "test")
+        self.invoke("git", "push", "-q", "origin", "main")
+        self.assertEqual(self.cli("reviews"), [])
+        stages = sorted(r["event"].split(":")[0] for r in vault("list")["records"])
+        self.assertEqual(stages, ["push", "staged", "staged"])
+
     def test_reveal_uses_reviewed_hunks_and_utf8_without_mutating_review(self):
         notes = self.repo / "notes"
         notes.write_text("outside\nold\nabove\nnear\nold\nbelow\nlast\noutside")

@@ -104,16 +104,13 @@ export function registerExplanationTools(
   // Ordinary references never become list or dismissal sessions.
   const mentions = new Map<string, Review & DispatchProof>();
   const pendingReviews = new Map<string, PendingReview>();
-  bb.events.on("thread.deleted", ({ thread }) => {
+  function invalidate(id: string) {
     for (const cache of [pendingReviews, sessions, mentions])
       for (const [key, item] of cache)
-        if (
-          item.source === thread.id ||
-          key === thread.id ||
-          key.startsWith(thread.id + ":")
-        )
+        if (item.source === id || key === id || key.startsWith(id + ":"))
           cache.delete(key);
-  });
+  }
+  bb.events.on("thread.deleted", ({ thread }) => invalidate(thread.id));
   bb.onDispose(() => {
     sessions.clear();
     mentions.clear();
@@ -455,6 +452,7 @@ export function registerExplanationTools(
     for (const issue of group.slice(offset, offset + 5)) {
       if (
         signal?.aborted ||
+        report.withheld?.includes(issue.seq) ||
         (report.legacyTruncated && report.issues[0].seq === issue.seq)
       )
         throw new Error(unavailable);
@@ -512,6 +510,7 @@ export function registerExplanationTools(
 
   registerReviewTools(bb, { list, usage, propose });
   return {
+    invalidate,
     async lookup({ id, findingId: uuid }: { id: string; findingId: string }) {
       try {
         // A rendered reply links to one occurrence. Reading its metadata

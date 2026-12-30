@@ -1089,3 +1089,16 @@ test("notify limits concurrent work and drops deleted or disposed replies", asyn
   assert.equal(notices.get("late"), undefined);
   assert.equal(notices.get("first"), undefined);
 });
+
+test("combining detector passes leaves standalone history off", async () => {
+  const { existsSync } = await import("node:fs");
+  const { evaluate } = await import("../policy.ts");
+  const calls = [];
+  const result = await evaluate("both", "stop", true, async (detector) => {
+    calls.push(detector);
+    return [{ start: 0, end: 4, category: "credential", decision: "review" }];
+  });
+  assert.deepEqual(calls, ["rules", "model"]);
+  assert.equal(result.hits.length, 1);
+  assert.equal(existsSync(join(home, ".config/ai-privacy-guard/vault")), false);
+});

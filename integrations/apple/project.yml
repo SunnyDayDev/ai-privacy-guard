@@ -1,0 +1,22 @@
+name: PrivacyReader
+options:
+  bundleIdPrefix: dev.ai-privacy-guard
+packages:
+  Reader:
+    path: .
+targets:
+  PrivacyReader:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [App]
+    dependencies:
+      - package: Reader
+        product: Reader
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_KEY_NSFaceIDUsageDescription: "Unlock your device key for this Privacy Guard request."
+      INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect to the selected Privacy Guard SSH host."
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      TARGETED_DEVICE_FAMILY: "1,2"

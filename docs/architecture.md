@@ -333,7 +333,8 @@ independently of later grouping decisions. After a reload the viewer
 verifies the plugin fork and matches the occurrence UUID against the source
 thread's report or history.
 This read-only lookup cannot restore a tool session.
-A reveal click revalidates the location
+In an adopted session the eye displays an opaque reader reference.
+Before adoption a reveal click revalidates the location
 before the viewer reads the original event through its BB session. The
 viewer renders just the match and clears it on blur, hide or timeout.
 This operates within the trusted local BB account.
@@ -356,18 +357,49 @@ on each scoped check. Diagnostics are bounded, transient and independent
 of recorded exposure reports.
 
 
-## Future history and device access
+## Encrypted Finding vault decisions
 
-The preferred direction is machine-local history. BB could aggregate its
-provider sessions on demand and a standalone client could read the same
-local records. Session identifiers would scope duplicate suppression.
-Thread deletion covers only BB-owned data. A provider can delete or
-archive sessions independently, so retention needs its own policy.
+The CLI owns the local vault, its key lifecycle and all mutations. BB can
+present an action, supply an already inspected event or render an outcome.
+It cannot approve a reader, access key files or use SQL against the vault.
+A registered reader performs local private operations. Detection and
+enforcement remain independent of recording and authorization.
 
-Encrypted excerpts remain a design option. A store key wrapped for each
-device could support background recording and separate user presence
-checks for viewing. Key access would sit behind a provider boundary so a
-local biometric flow could coexist with headless recording. Enrolment,
-revocation and recovery require a threat model before storing excerpts.
-Current Git snippets use ephemeral transfer keys and BB context relies on
-the original event. Neither provides a cross-device vault.
+| Decision | Selection criterion and alternative | Replacement boundary |
+| --- | --- | --- |
+| Per-account vault on the inspecting machine | Works offline without BB. Central replication would couple hooks to network availability and copy evidence across accounts. | Keep versioned operations separate from storage. Add an explicit replication protocol only after defining ownership and deletion across machines. |
+| Separate metadata and evidence protection | The host needs counts, review and cleanup while readers are locked. One shared database password would also unlock values for background workers. | Replace metadata key storage independently of the recipient provider. A hosted credential service would require a headless availability policy. |
+| Per-vault recipient enrollment | One enrollment covers history and new writes. Per-session keys would narrow grants at the cost of more confirmations. | Keep wrapping and local authorization behind a provider. Version envelopes before changing key scope or adding hardware. |
+| Full rotation | A master retained by a former reader must become useless for the active database. Rewrapping alone cannot retire a copied master. | Keep generation publication transactional. An incremental scheme must pass the same crash, revocation and concurrent writer tests. |
+| Explicit cleanup by first recording time | Avoid surprising automatic expiry and avoid extending retention on rescan. | Keep selection independent of deletion so a scheduled policy could use the same snapshot and scope checks. |
+
+Beads apg-azw tracks delivery. See apg-ahe for session identity, independent
+provider deletion and future cross-host reconciliation. See apg-xbt for
+device authorization, recovery and revocation alternatives.
+
+With capture enabled, the narrow exception to metadata-only history is a
+validated matched value and bounded, field-local context encrypted at the
+inspection boundary. Full events, additional file reads and plaintext
+spooling are prohibited. The account can read operational metadata.
+A separate reader key gates stored evidence. An attacker controlling
+inspection can still observe new inputs. Current BB events and Git objects
+have their own lifetime and access controls.
+
+The store adapter uses redb transactions with application-encrypted rows.
+The initial alternative, bundled SQLite, would add a C cross toolchain for
+both Linux musl builds. Redb keeps those builds on Rust targets and rust-lld.
+Changing engines requires a versioned copy with counts, authentication and
+crash-recovery checks before cutover. The CLI wire protocol is independent
+of redb. The choice and replacement criteria are tracked in apg-azw.
+
+| Boundary | Decision and reason | Alternative and replacement conditions |
+| --- | --- | --- |
+| Reader transport | A fixed command over pinned SSH or a local pipe reuses host authentication. The remote allowlist excludes ingestion and cleanup. | A service could replace the transport after defining pairing, replay, availability and firewall policy. |
+| File and experimental device providers | P-256 HPKE envelopes interoperate with CryptoKit. Local files work without Apple hardware. Private operations stay on the selected reader. | A separate hardware or OS provider can implement the same challenge and wrapping contract. Physical qualification is tracked in apg-cxk. Device-only rotation would require a resumable remote maintenance protocol with authenticated publication. |
+| BB adoption | A per-thread marker blocks competing writers. Versioned pages, encrypted staging and one commit retain occurrence UUIDs. A high-water mark prevents rescan from silently refilling a cleared or paused gap. | Dual writes would complicate crash recovery and deletion. Replace snapshot transfer with incremental updates only after preserving ordered history, decisions, cleanup fencing and retry tests. |
+| BB viewer | An opaque reference works without distributing a native bridge or sending evidence through the plugin. | A signed viewer bridge can replace manual handoff after authenticating the caller, binding the vault and selection and testing cancellation. |
+
+The SDK reports a thread tip through the latest event. Adoption discards
+the payload and uses only the sequence. A committed session remains with
+the CLI while recording is disabled. See [the operating guide](vault.md)
+for transfer, retirement, rollback and lost-key limitations.

@@ -9,3 +9,6 @@ engine/model/
 *.log
 /target/
 *.tmp
+/integrations/apple/.build/
+/integrations/apple/.swiftpm/
+/integrations/apple/*.xcodeproj/

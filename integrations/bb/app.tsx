@@ -1,3 +1,4 @@
+import { VaultPanel } from "./vault-panel.tsx";
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   definePluginApp,
@@ -69,11 +70,17 @@ import {
 function useReport(threadId: string) {
   const client = useRpc<typeof rpc>();
   const [entry, set] = useState<{ id: string; data: Report }>();
+  const ticket = useRef(0);
   const load = useCallback(() => {
+    const request = ++ticket.current;
     void client
       .call("report", { id: threadId })
-      .then((data) => set({ id: threadId, data }))
-      .catch(() => set(undefined));
+      .then((data) => {
+        if (ticket.current === request) set({ id: threadId, data });
+      })
+      .catch(() => {
+        if (ticket.current === request) set(undefined);
+      });
   }, [threadId, client]);
   useEffect(load, [load]);
   useRealtime("reports", load);
@@ -502,12 +509,14 @@ function EventListing({
   threadId,
   seq,
   location: initialLocation,
+  issue,
   id,
   hide,
 }: {
   threadId: string;
   seq: number;
   location: Location;
+  issue: Issue;
   id: string;
   hide: (id: string) => void;
 }) {
@@ -519,6 +528,7 @@ function EventListing({
   useEffect(() => {
     let active = true;
     async function load() {
+      if (issue.vault) return;
       const match = await readMatch(sdk, threadId, seq, location);
       if (active) setMatch(match);
     }
@@ -528,7 +538,18 @@ function EventListing({
     return () => {
       active = false;
     };
-  }, [threadId, sdk, seq, location]);
+  }, [threadId, sdk, seq, location, issue.vault]);
+  if (issue.vault)
+    return issue.vault === "sealed" && issue.uuid ? (
+      <div role="status">
+        Open in your registered reader or use privacy-guard vault reveal with
+        this ID
+        <br />
+        <code>{issue.uuid}</code>
+      </div>
+    ) : (
+      <small>Metadata only. No protected value available.</small>
+    );
   if (match === undefined) return <small role="status">Loading snippet…</small>;
   if (!match)
     return (
@@ -687,7 +708,8 @@ function ExposureGroup({
               <div className="snippet-box">
                 {revealed ? (
                   <EventListing
-                    key={JSON.stringify(location)}
+                    key={JSON.stringify([location, issue.vault])}
+                    issue={issue}
                     threadId={threadId}
                     seq={seq}
                     location={location}
@@ -942,6 +964,12 @@ function ContextPanel({ threadId, destination }: SectionProps) {
   };
   return (
     <div ref={contextRoot}>
+      <VaultPanel key={threadId} id={threadId} />
+      {report?.storageIncomplete && (
+        <p role="alert">
+          Vault write incomplete. The last saved report is shown.
+        </p>
+      )}
       <section>
         <h3>Possible exposures</h3>
         {visible.counts.unique > 0 && (

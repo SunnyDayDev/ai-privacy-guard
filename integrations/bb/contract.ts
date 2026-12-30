@@ -97,7 +97,8 @@ export const hostContract = defineRpcContract({
     output: states,
   },
 });
-const issue = z.object({
+export const issue = z.object({
+  vault: z.enum(["sealed", "metadata"]).optional(),
   uuid: findingIdSchema.optional(),
   seq: z.number().int().nonnegative(),
   suppressed: z.boolean().optional(),
@@ -108,7 +109,9 @@ const issue = z.object({
   kind: z.union([kinds, z.literal("incomplete")]),
 });
 export type Issue = z.infer<typeof issue>;
-const report = z.object({
+export const report = z.object({
+  withheld: z.array(z.int().nonnegative()).optional(),
+  storageIncomplete: z.literal(true).optional(),
   issues: z.array(issue),
   legacyTruncated: z.boolean().optional(),
   fallbacks: z.number().optional(),
@@ -146,7 +149,52 @@ const submission = z
   })
   .strict();
 export type Submission = z.infer<typeof submission>;
+const vaultScope = z.union([
+  z.object({ all: z.literal(true) }).strict(),
+  z.object({ session: z.uuid() }).strict(),
+  z.object({ older_than: z.int().min(1).max(36500) }).strict(),
+]);
+export const vaultInput = z
+  .object({
+    id: identifier,
+    action: z.enum(["status", "adopt", "backfill", "preview", "confirm"]),
+    vault: z.uuid().optional(),
+    scope: vaultScope.optional(),
+    token: z.uuid().optional(),
+  })
+  .strict();
+export const vaultResult = z.object({
+  status: z.enum(["enabled", "paused", "unconfigured", "incompatible"]),
+  id: z.uuid().optional(),
+  adopted: z.boolean(),
+  pending: z.boolean().optional(),
+  session: z.uuid().optional(),
+  recipients: z
+    .array(
+      z.object({
+        fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+        verified: z.boolean(),
+      }),
+    )
+    .optional(),
+  count: z.int().nonnegative().optional(),
+  sessions: z.int().nonnegative().optional(),
+  includesOtherOrigins: z.boolean().optional(),
+  token: z.uuid().optional(),
+  expires: z.int().optional(),
+  scope: z
+    .union([
+      z.literal("all"),
+      z.object({ session: z.uuid() }),
+      z.object({ before: z.int().nonnegative() }),
+    ])
+    .optional(),
+  incomplete: z.boolean().optional(),
+});
+export type VaultResult = z.infer<typeof vaultResult>;
+export type VaultInput = z.infer<typeof vaultInput>;
 export const rpc = defineRpcContract({
+  vault: { input: vaultInput, output: vaultResult },
   openCodex: {
     input: projectTarget,
     output: identifier,
