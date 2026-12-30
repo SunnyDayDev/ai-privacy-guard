@@ -98,6 +98,16 @@ impl Mode {
     }
 }
 
+// A label is display metadata. Require an exact match for all execution settings.
+fn matches_registration(candidate: &Value, registration: &Value) -> bool {
+    let Some(label) = candidate["hooks"][0].get("statusMessage") else {
+        return candidate == registration;
+    };
+    let mut labeled = registration.clone();
+    labeled["hooks"][0]["statusMessage"] = label.clone();
+    candidate == &labeled
+}
+
 fn agent(host: &str, write: bool, global: bool) -> Result<bool, ()> {
     let file = match (host, global) {
         ("codex", _) => ".codex/hooks.json",
@@ -124,21 +134,36 @@ fn agent(host: &str, write: bool, global: bool) -> Result<bool, ()> {
         .as_object_mut()
         .ok_or(())?;
     let mut changed = false;
-    for event in ["UserPromptSubmit", "PreToolUse", "PostToolUse"] {
+    let exe = binary()?;
+    for (event, label) in [
+        ("UserPromptSubmit", "Privacy Guard · Checking prompt"),
+        ("PreToolUse", "Privacy Guard · Checking tool input"),
+        ("PostToolUse", "Privacy Guard · Checking tool output"),
+    ] {
         let groups = hooks
             .entry(event)
             .or_insert(json!([]))
             .as_array_mut()
             .ok_or(())?;
-        let command = format!("{} hook {host} {event}", binary()?);
+        let command = format!("{exe} hook {host} {event}");
         let mut handler = json!({"type":"command","command":command,"timeout":20});
         if host == "claude" {
             handler["onFailure"] = json!("block")
         }
-        let group = json!({"hooks":[handler]});
-        if groups.contains(&group) {
+        let mut group = json!({"hooks":[handler]});
+        if let Some(existing) = groups.iter_mut().find(|g| matches_registration(g, &group)) {
+            let handler = &mut existing["hooks"][0];
+            if write
+                && handler["statusMessage"]
+                    .as_str()
+                    .is_none_or(|s| s.trim().is_empty())
+            {
+                handler["statusMessage"] = json!(label);
+                changed = true;
+            }
             continue;
         }
+        group["hooks"][0]["statusMessage"] = json!(label);
         let suffix = format!(" hook {host} {event}");
         groups.retain(|g|!matches!(g["hooks"].as_array(),Some(list) if list.len()==1 && list[0]["command"].as_str().is_some_and(|s|s.ends_with(&suffix) && s.contains("privacy-guard'"))));
         // Codex tracks trust by position within each event.

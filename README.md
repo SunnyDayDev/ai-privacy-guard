@@ -77,6 +77,13 @@ Avoid registering the same checks globally and per project. Review trust
 in the agent after restarting. Global registration is separate from BB's
 project status. Git hooks remain per repository.
 
+Codex and Claude handlers use the prefix **Privacy Guard ·** followed by
+**Checking prompt**, **Checking tool input** or **Checking tool output**.
+To label existing handlers, repeat `init` with the original scope and
+targets. This keeps custom names and handler order. Review the commands
+in the agent if it requests trust again. Older CLIs may treat named hooks
+as missing, so avoid running an older `init` over a newer installation.
+
 For BB, choose **Outgoing messages → Notify only** in the plugin settings.
 Enable automatic checks and choose the desired send and audit detectors.
 BB checks ordinary sends in the background. The last dispatch warning or

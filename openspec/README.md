@@ -8,7 +8,7 @@ exposure can require review even when a later send was blocked.
 
 | Capability | User or caller contract | Evidence |
 | --- | --- | --- |
-| [Installation and hooks](specs/installation/spec.md) | Public installer, local and global CLI init and status, Git chaining, Codex and Claude lifecycle responses | [Installer](../tests/test_install.py), [hook events and registration](../tests/guards.rs) |
+| [Installation and hooks](specs/installation/spec.md) | Public installer, local and global CLI init and status, agent labels and upgrades, Git chaining, Codex and Claude lifecycle responses | [Installer](../tests/test_install.py), [hook events and registration](../tests/guards.rs) |
 | [Privacy gates](specs/privacy-gates/spec.md) | Standalone scan, redact and mask, hook enforcement, asynchronous notifications, BB attribution, exceptions and preview | [CLI](../tests/guards.rs), [BB exceptions](../integrations/bb/tests/exceptions.test.mjs), [dispatch](../integrations/bb/tests/dispatch.test.mjs) |
 | [Credential detection](specs/credential-detection/spec.md) | Strong and reviewable signals, English and Russian disclosures, structured data and lookalikes | [Synthetic disclosures](../tests/guards.rs), [built-in rules](../src/domain.rs) |
 | [Detector policy](specs/detector-policy/spec.md) | Presets, profiles, trusted settings, weak evidence and Gitleaks | [Policy tests](../tests/guards.rs), [worker filtering](../src/scanner.rs), [Git integration](../tests/test_git_reviews.py) |
