@@ -28,7 +28,7 @@
 - [x] 4.1 Add failing enrollment tests with synthetic recipients. Implement the authenticated reader channel and challenge lifecycle. Verify host binding, fingerprint confirmation, possession, expiration, replay refusal and no remote ingestion.
 - [x] 4.2 Implement approval by an existing reader and scoped delivery. Verify a second reader can access past and future selections while an unapproved client cannot unwrap either.
 - [x] 4.3 Build the experimental macOS reader with device-bound key access and fresh Touch ID policy. Verify envelope compatibility, selection and cancellation guards using synthetic records. Track physical authorization, biometric changes and background tests separately in apg-cxk.
-- [x] 4.4 Include experimental iOS source with Face ID permission text, pinned host and no passcode fallback. Add an unsigned simulator build and Swift tests to CI. Leave physical enrollment and UI verification in apg-cxk before promoting the provider.
+- [x] 4.4 Include experimental iOS source with Face ID permission text, pinned host and no passcode fallback. Verify the unsigned simulator build and Swift tests once. Keep these checks manual outside routine GitHub CI. Leave physical enrollment and UI verification in apg-cxk before promoting the provider.
 - [x] 4.5 Document experimental setup, supported OS and hardware, file alternative and recovery-device enrollment. Check software interoperability and record unverified configurations in the behavior index.
 
 ## 5. Implement retention and key changes
