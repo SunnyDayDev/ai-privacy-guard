@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from adapters import ModelAdapter
 from model_api import Remote, offsets as byte_offsets
-from protocol import MANDATORY, OPTIONAL, render, validate, policy, VERSION
+from protocol import VERSION, policy, render, validate, validate_span
 
 # Group 1 captures the value when the context should stay visible.
 RULES = {
@@ -71,9 +71,7 @@ def detect(text, model: ModelAdapter, options, model_options, profile):
     expanded = None
     prefix = "opf" if model.engine == "privacy-guard-openai" else model.engine
     for a, b, label in model.spans(text, model_options, profile=inference):
-        if (type(a) is not int or type(b) is not int or not 0 <= a < b <= len(text)
-                or label not in MANDATORY | OPTIONAL):
-            raise ValueError()
+        validate_span(a, b, label, len(text))
         if label == "ACCOUNT_NUMBER" and any(l <= a and b <= r for l, r in orders):
             continue
         # OPF also marks ordinary schedules and amounts as private dates in Russian.

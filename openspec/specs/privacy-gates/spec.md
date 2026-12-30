@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Screen text at the CLI, agent and BB dispatch boundaries and keep hook setup independent.
+Inspect and mask supplied text, decide whether to forward it and scope BB dispatch exceptions.
 
 ## Requirements
 
@@ -40,54 +40,6 @@ Enabled integrations MUST reject unapproved credentials and incomplete required 
 - **WHEN** a secret tool stores a value and only returns destination metadata
 - **THEN** the guard does not open the file or flag the destination alone
 
-### Requirement: Independent integrations
-
-Setup MUST be idempotent and preserve unrelated hooks.
-
-#### Scenario: Repeat installation
-
-- **WHEN** a user initializes the same project twice
-- **THEN** only one managed entry per event runs
-- **AND** unrelated hook entries survive
-- **AND** newly installed handlers follow existing handlers so their trust positions are preserved
-
-#### Scenario: Old managed push hook
-
-- **WHEN** a managed push hook lacks destination metadata
-- **THEN** status identifies the hook as outdated without rewriting it
-- **AND** BB offers an explicit update before a combined approval can be used
-- **AND** the update preserves the existing chained hook
-
-#### Scenario: An existing shell pre-push reads the ref updates
-
-- **WHEN** a managed check accepts the push
-- **THEN** the existing executable POSIX shell hook receives the original arguments and the full Git ref stream exactly once
-- **AND** a failure of either check stops the push
-
-### Requirement: Select BB detectors independently
-
-BB MUST allow separate policies and failure handling for dispatch and audit without changing Git, mail or agent hooks.
-
-#### Scenario: Confirm a rule with the local model
-
-- **WHEN** a reviewable rule fires in rules-first confirmation mode
-- **THEN** only an overlapping model prediction confirms that finding
-- **AND** a complete negative prediction clears it even if the worker repeats the rule
-- **AND** the strong rule setting preserves mandatory blocks unless explicitly overridden
-
-#### Scenario: Optional model fails
-
-- **WHEN** model inspection fails with rules fallback selected
-- **THEN** built-in rules decide and degraded coverage is visible
-- **AND** with strict failure handling the send stops or the event is marked incomplete
-
-#### Scenario: Check every message with the model and strong rules
-
-- **WHEN** a BB surface uses model screening with strong rules
-- **THEN** the model checks even text without rule hits
-- **AND** a model miss clears reviewable matches but never clears strong rules
-- **AND** a model-only match remains visible
-
 ### Requirement: Report standalone inspection outcomes
 
 The public `scan` command MUST accept UTF-8 text on stdin without BB and
@@ -110,115 +62,6 @@ distinguish a completed inspection from a failure without echoing the input.
 - **WHEN** a caller requests `scan --detector rules`
 - **THEN** the scan uses built-in rules without running the configured worker
 - **AND** `scan --detector model` returns only eligible model predictions and fails if model inspection is unavailable
-
-### Requirement: Respond to agent lifecycle events
-
-Codex and Claude hooks MUST return host-specific JSON for the requested
-event. An empty object indicates a completed check with no Findings.
-
-#### Scenario: Inspect the event payload
-
-- **WHEN** the hook receives a matching UserPromptSubmit, PreToolUse or PostToolUse event
-- **THEN** inspection uses the prompt, tool input or tool response respectively
-- **AND** for structured tool data with no initial hits, inspection also checks decoded string values
-- **AND** a missing required field, mismatched event or invalid JSON produces an incomplete inspection response distinct from a clean result
-
-#### Scenario: Stop a prompt or tool invocation
-
-- **WHEN** the hook finds a credential or cannot complete inspection before submission or tool execution
-- **THEN** a prompt receives a block decision and Claude also receives a request to suppress the original prompt
-- **AND** a PreToolUse response denies permission without including the input
-
-#### Scenario: Handle a tool result after execution
-
-- **WHEN** PostToolUse detects a credential or cannot complete inspection
-- **THEN** Codex receives a block decision
-- **AND** Claude receives replacement output for Bash and MCP tools and a stop request for other tools
-- **AND** these responses cannot undo an exposure that already occurred
-
-### Requirement: Respect installation boundaries
-
-Installation MUST keep BB optional and leave project hook activation to the user.
-
-#### Scenario: Install a release binary
-
-- **WHEN** the installer downloads a supported release
-- **THEN** it checks the binary against the release checksum and runs its version check before replacing the installed CLI
-- **AND** a missing or mismatched checksum stops installation before the binary runs
-- **AND** installing the CLI enables no project hooks and installs the BB plugin only on explicit opt-in
-
-#### Scenario: Inspect or initialize selected hooks
-
-- **WHEN** a user runs `status` or selects specific targets with `init`
-- **THEN** status reports hook states without installing anything and initialization writes only selected targets
-- **AND** a symlink in a selected agent configuration path causes a conflict without writing through the link
-
-### Requirement: Show Codex trust separately from project registration
-
-BB MUST let a user check each Privacy Guard handler in Privacy · Git → Project hooks.
-The panel MUST distinguish registration on disk, Codex trust and whether
-Codex enables the handler. A configuration snapshot MUST NOT imply that a
-particular session ran a hook or completed an inspection.
-
-#### Scenario: An installed project has mixed trust
-
-- **WHEN** a user checks Codex trust for a project with all three handlers installed
-- **AND** Codex reports a trusted UserPromptSubmit, an untrusted PreToolUse and a modified PostToolUse
-- **THEN** the panel keeps the installed registration and labels each event with its own status
-- **AND** untrusted and modified handlers visibly require review even when enabled
-- **AND** a trusted but disabled handler is visibly disabled
-
-#### Scenario: Only the exact project handlers count
-
-- **WHEN** Codex lists an unrelated trusted handler for the same event, a handler from another folder or a similar command
-- **THEN** none can confer trust on a Guard handler
-- **AND** an absent handler in a complete listing is shown as not listed and an ambiguous match as unknown
-- **AND** the panel distinguishes policy-managed trust from user trust
-
-#### Scenario: A trust check cannot complete
-
-- **WHEN** Codex is unavailable, the query times out, or the reply is invalid, incomplete or for another environment
-- **THEN** the panel replaces any previous trust result with an unavailable state and offers a retry
-- **AND** registration, installation and Git review remain independently usable
-- **AND** the plugin keeps raw hook definitions, hashes, diagnostics and process output out of its UI, RPC responses, logs and stored state
-
-#### Scenario: Recheck after reviewing or reinstalling hooks
-
-- **WHEN** the user returns from Codex and refreshes trust in the same project
-- **THEN** the panel shows the latest result for that environment only
-- **AND** reinstalling hooks or changing the environment invalidates previous results
-- **AND** a late reply cannot replace a newer result or populate another row
-
-### Requirement: Open Codex for manual hook review in BB
-
-BB MUST offer a user-initiated handoff from Project hooks to interactive Codex
-in the selected environment. The plugin MUST leave review and trust decisions
-to the user in Codex.
-
-#### Scenario: Open a project terminal
-
-- **WHEN** the user selects Open Codex for a ready environment available to the current thread
-- **THEN** BB opens a new terminal running Codex on that environment's host in its project folder
-- **AND** the panel tells the user to enter `/hooks` manually, review the Guard handlers and refresh trust afterward
-- **AND** the plugin supplies no prompt, sends no keystrokes and grants no trust
-
-#### Scenario: Check status without starting a review
-
-- **WHEN** the user opens Project hooks, installs hooks or checks trust
-- **THEN** the plugin does not open a terminal, start an agent turn or change Codex trust
-- **AND** opening Codex alone never changes a reported trust status to trusted
-
-#### Scenario: The selected environment cannot be opened
-
-- **WHEN** the selected environment has moved, is no longer ready or is unavailable to this thread
-- **THEN** the plugin refuses to launch there and never substitutes another environment
-- **AND** the user sees how to refresh the selection and run Codex in the intended project manually
-
-#### Scenario: Terminal launch or navigation fails
-
-- **WHEN** BB cannot create or display the terminal
-- **THEN** the user sees a safe failure notice and manual instructions for `codex` and `/hooks`
-- **AND** the plugin never retries the launch automatically or interferes with an existing terminal
 
 ### Requirement: Mask text with a common vocabulary
 
@@ -244,3 +87,155 @@ owns the placeholders. A model supplies only typed ranges.
 
 - **WHEN** input is invalid, a configured worker fails or its reply contains an unknown wire category, unexpected text or an invalid UTF-8 boundary
 - **THEN** the CLI exits 2 with no text on stdout and no input in diagnostics
+
+### Requirement: Preserve the standalone scan contract
+
+CLI callers MUST receive a decision independently of optional adapter metadata.
+
+#### Scenario: Request labels and exception eligibility
+
+- **WHEN** a caller requests preset labels on a scan
+- **THEN** each matching Finding includes its recognized preset names, including disabled presets
+- **AND** other Findings omit the empty list and an ordinary scan omits this field
+- **AND** a valid BB scope can add versioned eligibility indexes and a rule validity indicator without changing the scan Decision, Findings or exit code
+- **AND** malformed scope metadata fails the operation without printing the input
+
+#### Scenario: Check an exception before enabling it
+
+- **WHEN** a caller previews a synthetic model secret with a prefix, value, suffix and valid scope
+- **THEN** a matching eligible example returns index zero and a nonmatching one returns no indexes
+- **AND** disabled rules participate only on explicit preview opt-in
+- **AND** an empty value, a NUL or over 512 KiB of combined text fails without printing the example
+
+### Requirement: Scope exceptions to attributed plugin messages
+
+BB MUST use ordinary dispatch inspection by default. A personal rule MAY
+exclude each reviewable model Finding independently only when both the current message's origin
+and the complete message match the rule. The originating plugin MUST NOT
+need to implement a Guard API.
+
+#### Scenario: An installed plugin creates a pending thread
+
+- **GIVEN** a personal rule names a BB project, a plugin and a startup message pattern with one typed identifier
+- **WHEN** BB attributes a start-turn attempt on a pending thread to that plugin in that project
+- **AND** one plain text block matches the complete template and the only Finding is an eligible model prediction covering exactly the identifier
+- **THEN** Guard returns proceed and leaves the original message and other plugins' decisions intact
+- **AND** a different identifier of the specified format can match on another launch
+
+#### Scenario: A user repeats the same message
+
+- **WHEN** a user, an agent or another plugin sends identical text, even in a thread created by the named plugin
+- **THEN** the exception does not apply
+- **AND** neither the thread's creator nor a plugin name in the message establishes the origin of the current attempt
+
+#### Scenario: Dispatch metadata differs or is missing
+
+- **WHEN** the current project differs, the origin is unknown or mixed, a startup-only rule sees an existing thread or the attempt joins a turn
+- **THEN** ordinary inspection applies even if the template matches
+- **AND** a system retry without plugin attribution receives no prior exception
+
+#### Scenario: BB evaluates a queued message again
+
+- **WHEN** a single queued row still matches the project, plugin origin, pending state, content and current rule
+- **THEN** Guard repeats inspection and evaluates the rule again
+- **AND** multiple rows, conflicting metadata or a changed message that no longer matches receive ordinary inspection
+- **AND** removing the rule takes effect on the next attempt
+
+#### Scenario: A plugin adds content
+
+- **WHEN** the message has text outside the matched template, a mention, an attachment or an additional block including agent-only context
+- **THEN** the exception does not apply and the usual text and attachment policy remains in effect
+
+#### Scenario: The detector reports a different range
+
+- **WHEN** a multibyte prefix precedes the identifier
+- **THEN** only an exact match of the validated half-open UTF-8 byte range qualifies
+- **AND** a prediction covering part of the identifier or adjoining characters receives ordinary inspection
+- **AND** invalid byte boundaries fail inspection
+
+#### Scenario: A credential also looks like an identifier
+
+- **WHEN** a template would match a credential assignment, authorization header, signed link or another built-in Finding
+- **THEN** the exception is ineligible even if the selected BB mode normally discards that rule
+- **AND** an overlapping or independent Finding cannot be cleared by the exception
+
+#### Scenario: Inspection is strict, degraded or incomplete
+
+- **WHEN** the effective model profile is strict, eligibility is unavailable, or inspection falls back to rules
+- **THEN** no exception applies and the configured mode and failure policy still decide
+- **AND** a required inspection failure remains visible and stops dispatch
+
+#### Scenario: A project attempts to grant an exception
+
+- **WHEN** a shared project policy, plugin submission or message supplies an exception
+- **THEN** it grants no permission, even in a trusted worktree
+- **AND** an invalid personal rule set disables these exceptions and produces a safe configuration notice without echoing its contents
+
+#### Scenario: A rejected start leaves no conversation event
+
+- **WHEN** Guard rejects a plugin dispatch before a turn starts
+- **THEN** the user can distinguish a Finding from an incomplete inspection even if the caller hides the error
+- **AND** diagnostics contain only bounded metadata and no message, template, matched value or reusable fingerprint
+- **AND** the rejection does not create an exposure
+
+#### Scenario: A message appears in recorded history
+
+- **WHEN** an allowed message or the same identifier appears in a recorded event
+- **THEN** the audit policy evaluates it independently and requires an explicit audit scope to exclude an attributed request
+- **AND** the dispatch exception creates no suppression, one-time approval or exception for Git, agent hooks or standalone scans
+
+### Requirement: Match the context of a Finding
+
+Guard MUST evaluate prefix and suffix as independent Rust regular expressions
+against the complete text before and after the validated Finding. Both MUST
+match, along with all scope conditions and at least one value preset or
+value regex. Context patterns MUST NOT change the Finding's byte range.
+
+#### Scenario: Alternatives and literal punctuation in the prefix
+
+- **GIVEN** the prefix pattern is `(?:Job|Run) \[v[0-9]+\] · ` and the suffix pattern is empty
+- **WHEN** a recognized identifier immediately follows `Job [v2] · ` or `Run [v12] · ` and ends the message
+- **THEN** both context conditions match
+- **AND** extra leading text, missing brackets or even a single trailing space prevents the exception
+
+#### Scenario: Require both context patterns for either value format
+
+- **GIVEN** a rule accepts a UUID preset or a custom value regex and requires a numeric revision in its suffix
+- **WHEN** either value format matches but the revision is missing or malformed
+- **THEN** the exception does not apply
+- **AND** a matching suffix cannot compensate for a mismatched prefix or value
+
+#### Scenario: Context expressions cannot consume the identifier
+
+- **WHEN** a pattern would match only by including bytes inside the Finding
+- **THEN** the context check fails even if the complete message could match a combined expression
+
+#### Scenario: Reject invalid context expressions
+
+- **WHEN** a prefix or suffix fails to compile or exceeds its size limit
+- **THEN** the rule set grants no exceptions and reports a configuration error without exposing the pattern or message
+
+### Requirement: Combine personal scopes without widening attribution
+
+A BB exception MUST match all configured dimensions of one rule. Alternatives
+within a dimension are disjunctive. Value presets and value regexes form
+one dimension. Rules MUST NOT borrow conditions from each other.
+
+#### Scenario: An attributed follow-up or steer matches an enabled rule
+
+- **WHEN** a single attributed plain message matches a listed project, plugin, boundary, operation, delivery and category in one enabled rule
+- **THEN** a matching value and both context expressions can exclude its eligible Finding
+- **AND** other Findings retain their own decisions and disabled rules grant nothing
+
+#### Scenario: Audit uses the recorded request's own attribution
+
+- **WHEN** a plugin request records its origin and an unambiguous operation
+- **THEN** only an explicit audit rule matching that request can exclude a Finding in its plain message
+- **AND** an unavailable delivery mode cannot satisfy a delivery restriction
+- **AND** a later tool result or an unattributed copy gets no exception
+
+#### Scenario: Preview a synthetic Finding
+
+- **WHEN** a user submits synthetic context, a value and dispatch metadata to the local preview command through stdin
+- **THEN** it checks the personal rules without sending a message, starting inference or showing the input
+- **AND** a preview grants no permission on later attempts

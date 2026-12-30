@@ -174,7 +174,7 @@ test("Explain and Explain all start once in Side Chat with only the clickable me
     fireEvent.click(await panel.findByText(name));
     await waitFor(() => assert.equal(selected.length, index + 1));
     await waitFor(() => assert.equal(sent.length, index + 1));
-    assert.ok(panel.getByText("Review"));
+    assert.ok(panel.getByText("Context"));
     assert.equal(panel.queryByTestId("bb-new-thread-composer-input"), null);
     const id = "side" + (index + 1);
     assert.deepEqual(requests[index], {
@@ -803,7 +803,11 @@ test("side panel links to the event and drags only a location mention during rev
     (await header.findByText(/Git · Review commit/)).click();
     assert.equal(
       header.inspection.experimental_panelCalls.at(-1).options.tab.id,
-      "git",
+      "privacy",
+    );
+    assert.equal(
+      header.inspection.experimental_panelCalls.at(-1).options.target,
+      "requests",
     );
     header.getByText(/⚠ Privacy/).click();
     assert.equal(
@@ -899,11 +903,7 @@ test("side panel links to the event and drags only a location mention during rev
       }),
     },
   };
-  const git = renderSlot(
-    app.tabs.find((tab) => tab.id === "git"),
-    props,
-    services,
-  );
+  const git = renderSlot(app.tabs[0], props, { ...services, ...gitTarget });
   t.after(() => git.unmount());
   assert.equal(git.queryByText("Possible exposures"), null);
   await git.findByText("/active/demo");
@@ -1434,11 +1434,7 @@ async function reviewFixture(t, operation = "commit") {
     },
   };
   const git = () =>
-    renderSlot(
-      app.tabs.find((tab) => tab.id === "git"),
-      props,
-      services,
-    );
+    renderSlot(app.tabs[0], props, { ...services, ...gitTarget });
   const open = (target = params, extra = {}) =>
     renderSlot(detail, { ...props, params: target }, { ...services, ...extra });
   return {
@@ -1593,7 +1589,7 @@ test("Failed approval remains open for retry", async (t) => {
   assert.equal(slot.getByText("Allow commit").disabled, false);
 });
 
-test("Header alerts return mounted Privacy tabs to active exposures and Git requests", async (t) => {
+test("Header alerts return the mounted Privacy panel to active exposures and Git requests", async (t) => {
   const { app, renderSlot, fireEvent } = await setup(t);
   const { createElement, Fragment } = await import("react");
   const props = { threadId: "t", environment: { id: "current" } };
@@ -1650,8 +1646,9 @@ test("Header alerts return mounted Privacy tabs to active exposures and Git requ
   t.after(() => slot.unmount());
   fireEvent.click(await slot.findByText("Suppressed (0)"));
   fireEvent.click(slot.getByText("Submissions"));
-  fireEvent.click(slot.getByText("Project hooks"));
-  await slot.findByText("Refresh projects");
+  fireEvent.click(slot.getByText(/Git · Review commit/));
+  fireEvent.click(await slot.findByText("Project hooks"));
+  await slot.findByText("Refresh folders");
   fireEvent.click(slot.getByText(/Git · Review commit/));
   assert.equal(
     slot.getByText("Project hooks").getAttribute("aria-expanded"),
@@ -1659,7 +1656,7 @@ test("Header alerts return mounted Privacy tabs to active exposures and Git requ
   );
   fireEvent.click(slot.getByText(/⚠ Privacy/));
   assert.equal(
-    slot.getByText("Active (1)").getAttribute("aria-pressed"),
+    (await slot.findByText("Active (1)")).getAttribute("aria-pressed"),
     "true",
   );
   assert.ok(slot.getByText("#2 ↗"));
@@ -1698,6 +1695,10 @@ test("An unused approval can be inspected and revoked from its review", async (t
   ]);
 });
 
+const gitTarget = {
+  experimental_fixedTabTarget: { tabId: "privacy", target: "requests" },
+};
+
 const demoProjects = ["first", "second"].map((id) => ({
   id,
   hostId: "remote",
@@ -1708,11 +1709,12 @@ const demoProjects = ["first", "second"].map((id) => ({
 async function projectPanel(t, rpc, services = {}) {
   const { app, renderSlot } = await setup(t);
   const slot = renderSlot(
-    app.tabs.find((tab) => tab.id === "git"),
+    app.tabs[0],
     { threadId: "thread", environment: null },
     {
       pluginId: "ai-privacy-guard",
       ...services,
+      ...gitTarget,
       rpc: { projects: () => demoProjects, ...rpc },
     },
   );
@@ -1729,6 +1731,7 @@ test("Project hooks distinguishes registration, mixed Codex trust and unavailabl
   const { row, slot } = await projectPanel(t, {
     codexTrust: async (target) => {
       assert.deepEqual(target, {
+        threadId: "thread",
         id: "first",
         hostId: "remote",
         path: "/first",
@@ -1768,8 +1771,8 @@ test("Project hooks distinguishes registration, mixed Codex trust and unavailabl
   await first.findByText("Not checked");
   first.getByText("Check trust").click();
   await first.findByText("Checking trust…");
-  slot.getByText("Refresh projects").click();
-  await slot.findByText("Refresh projects");
+  slot.getByText("Refresh folders").click();
+  await slot.findByText("Refresh folders");
   const next = await row();
   next.getByText("Check trust").click();
   await next.findByText("Trusted · Enabled");
@@ -1844,4 +1847,129 @@ test("Open Codex launches once, requests no input and cleans up only a refused n
   assert.deepEqual(opened, ["term_demo", "term_refused"]);
   assert.equal(calls.length, 3);
   assert.equal(closed.length, 1);
+});
+
+test("Submissions distinguishes loading, empty and unavailable history", async (t) => {
+  const { app, renderSlot, fireEvent } = await setup(t);
+  for (const unavailable of [false, true]) {
+    const history = Promise.withResolvers();
+    const panel = renderSlot(
+      app.tabs[0],
+      { threadId: "source", environment: null },
+      {
+        rpc: {
+          report: () => ({ issues: [], cursor: 0, incomplete: false }),
+          submissions: () => history.promise,
+        },
+      },
+    );
+    try {
+      await panel.findByText("No events checked yet");
+      fireEvent.click(panel.getByText("Submissions"));
+      await panel.findByText("Loading…");
+      if (unavailable) history.reject(new Error("private diagnostic"));
+      else history.resolve({ project: "proj_test", entries: [] });
+      await panel.findByText(
+        unavailable ? "History unavailable" : "No recent decisions.",
+      );
+      assert.equal(panel.queryByText(/private diagnostic/), null);
+      assert.equal(
+        !!panel.queryByText("Choose project and plugin IDs"),
+        !unavailable,
+      );
+    } finally {
+      panel.unmount();
+    }
+  }
+});
+
+test("Project hooks cancellation and safe retry target only the confirmed folder", async (t) => {
+  const calls = [];
+  const { slot, row } = await projectPanel(t, {
+    install: async (target) => {
+      calls.push(target);
+      if (calls.length === 1) throw new Error("private diagnostic");
+      return { codex: "installed", claude: "installed" };
+    },
+  });
+  const { waitFor } = await import("@testing-library/react");
+  const first = await row();
+  first.getByText("Install claude").click();
+  (await first.findByText("Cancel")).click();
+  await waitFor(() => assert.ok(!first.queryByText("Confirm claude")));
+  assert.deepEqual(calls, []);
+  for (let i = 0; i < 2; i++) {
+    first.getByText("Install claude").click();
+    (await first.findByText("Confirm claude")).click();
+    if (!i) {
+      await slot.findByText(/Could not complete the request/);
+      assert.equal(slot.queryByText(/private diagnostic/), null);
+    } else {
+      await waitFor(() => assert.ok(!first.queryByText("missing")));
+      (await row("/second")).getByText("missing");
+    }
+  }
+  const expected = {
+    id: "first",
+    path: "/first",
+    operation: "claude",
+    hostId: "remote",
+    threadId: "thread",
+  };
+  assert.deepEqual(calls, [expected, expected]);
+});
+
+test("One shield opens Privacy with keyboard and pointer navigation", async (t) => {
+  const { app, renderSlot, fireEvent, dom } = await setup(t);
+  const fixed = app.tabs.filter((tab) => tab.availability === "fixed");
+  assert.deepEqual(
+    fixed.map((tab) => tab.id),
+    ["privacy"],
+  );
+  const { readFileSync } = await import("node:fs");
+  const { bb } = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url)),
+  );
+  assert.equal(fixed[0].icon, "ai-privacy-guard/shield");
+  assert.equal(bb.branding.experimental_icons.shield, bb.branding.icon);
+  assert.match(
+    readFileSync(new URL("../" + bb.branding.icon, import.meta.url), "utf8"),
+    /<svg/,
+  );
+  const scope = [];
+  const slot = renderSlot(
+    fixed[0],
+    { threadId: "current", environment: null },
+    {
+      rpc: {
+        report: () => ({ issues: [], cursor: 0, incomplete: false }),
+        submissions: () => ({ project: "demo", entries: [] }),
+        projects: (args) => {
+          scope.push(args);
+          if (scope.length === 2) throw new Error("private diagnostic");
+          return [];
+        },
+      },
+    },
+  );
+  t.after(() => slot.unmount());
+  const tabs = slot.getAllByRole("tab");
+  assert.deepEqual(
+    tabs.map((tab) => tab.textContent),
+    ["Context", "Submissions", "Git"],
+  );
+  assert.equal(tabs[0].getAttribute("aria-selected"), "true");
+  fireEvent.keyDown(tabs[0], { key: "ArrowLeft" });
+  assert.equal(dom.window.document.activeElement, tabs[2]);
+  await slot.findByText(/No ready folders/);
+  assert.deepEqual(scope, [{ threadId: "current" }]);
+  assert.ok(!slot.queryByText("Possible exposures"));
+  fireEvent.click(slot.getByText("Refresh folders"));
+  await slot.findByText(/Could not complete the request/);
+  assert.ok(!slot.queryByText(/No ready folders|private diagnostic/));
+  fireEvent.click(tabs[1]);
+  await slot.findByText("No recent decisions.");
+  assert.ok(!slot.queryByText("Project hooks"));
+  fireEvent.keyDown(tabs[1], { key: "Home" });
+  await slot.findByText("Possible exposures");
 });

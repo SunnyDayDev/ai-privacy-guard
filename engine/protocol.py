@@ -80,13 +80,20 @@ def failure(reason):
                 status="error", reason=reason, items=[])
 
 
+def validate_span(start, end, label, limit):
+    """Use one unit throughout a span. Wire callers also check UTF-8 boundaries."""
+    if (type(start) is not int or type(end) is not int or not 0 <= start < end <= limit
+            or label not in MANDATORY | OPTIONAL):
+        raise ValueError()
+
+
 def render(text, findings, *, profile=None):
     data = text.encode()
     merged = []
     for hit in sorted(findings, key=lambda x: (x["start"], -x["end"], x["source"] != "rule")):
         a, b, label = hit["start"], hit["end"], hit["category"]
-        if (type(a) is not int or type(b) is not int or not 0 <= a < b <= len(data)
-                or label not in MANDATORY | OPTIONAL or hit["source"] not in ("rule", "model")
+        validate_span(a, b, label, len(data))
+        if (hit["source"] not in ("rule", "model")
                 or not SAFE_ID.fullmatch(hit["rule_id"])):
             raise ValueError()
         if data[a] & 192 == 128 or (b < len(data) and data[b] & 192 == 128):

@@ -11,6 +11,7 @@ import {
   useRealtime,
   useSettings,
 } from "@get-bb/plugin-sdk/app";
+import { Submissions } from "./submissions.tsx";
 import { proposals } from "./explain.ts";
 import { InlineFinding, NativeFindingEyes } from "./mention-eye.tsx";
 import {
@@ -20,7 +21,7 @@ import {
   readMatch,
   useRevealTimeout,
 } from "./snippet.tsx";
-import { gitTab, reviewTab, GitReviewPanel } from "./git-preview.tsx";
+import { reviewTab, GitReviewPanel } from "./git-preview.tsx";
 import { CodexHooks } from "./codex-hooks.tsx";
 import {
   useInbox,
@@ -50,7 +51,6 @@ import {
 import type {
   rpc,
   Report,
-  Submission,
   Counts,
   Issue,
   Inbox,
@@ -94,7 +94,7 @@ function Alert({ threadId, environment }: ThreadProps) {
       {pending.length > 0 && (
         <button
           className="alert"
-          onClick={() => panel.openTab({ tab: gitTab, target: "requests" })}
+          onClick={() => panel.openTab({ tab, target: "requests" })}
         >
           Git ·{" "}
           {pending.length === 1
@@ -121,18 +121,17 @@ type Project = {
   path: string;
   hooks: Inbox["hooks"];
 };
-function GitPanel({ environment, threadId }: ThreadProps) {
+function GitPanel({ environment, threadId, destination }: SectionProps) {
   const [projects, showProjects] = useState(!environment);
-  const destination = experimental_useFixedTabTarget(gitTab);
   const requests = useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
     if (!destination) return;
-    showProjects(false);
+    showProjects(!environment);
     requests.current?.scrollIntoView?.({ block: "start" });
     destination.clear();
-  }, [destination]);
+  }, [destination, environment]);
   return (
-    <div className="apg" ref={requests}>
+    <div ref={requests}>
       {environment && (
         <CurrentReviews
           key={environment.id}
@@ -249,7 +248,7 @@ function GitRequests({
       .catch(() => {
         if (active)
           setNotice(
-            "Git review unavailable. Refresh projects and check the host CLI.",
+            "Git review unavailable. Refresh folders and check the host CLI.",
           );
       });
     return () => {
@@ -368,13 +367,14 @@ function Projects({
     lock(true);
     invalidate((n) => n + 1);
     choose("");
+    set([]);
     fail(false);
     client
-      .call("projects")
+      .call("projects", { threadId })
       .then(set)
       .catch(() => fail(true))
       .finally(() => lock(false));
-  }, [client]);
+  }, [client, threadId]);
   useEffect(load, [load]);
   async function install(p: Project, operation: "codex" | "claude" | "git") {
     invalidate((n) => n + 1);
@@ -383,6 +383,8 @@ function Projects({
     fail(false);
     try {
       const hooks = await client.call("install", {
+        threadId,
+        hostId: p.hostId,
         id: p.id,
         path: p.path,
         operation,
@@ -397,18 +399,24 @@ function Projects({
   return (
     <section>
       <button disabled={busy} onClick={load}>
-        {busy ? "Checking…" : "Refresh projects"}
+        {busy ? "Checking…" : "Refresh folders"}
       </button>
       {error && (
         <p role="alert">
           Could not complete the request. Check the host CLI and permissions.
         </p>
       )}
+      {!busy && !error && !rows.length && (
+        <p>No ready folders in this project.</p>
+      )}
       {[...rows]
         .sort((a, b) => Number(b.id === currentId) - Number(a.id === currentId))
         .map((p) => (
           <article key={p.id}>
-            <strong>{p.name}</strong>
+            <strong>
+              {p.name} · {p.hostId}
+              {p.id === currentId && " · Current"}
+            </strong>
             <code>{p.path}</code>
             {p.hooks ? (
               <>
@@ -432,11 +440,10 @@ function Projects({
                       p.hooks.codex,
                     ])}
                     project={p}
-                    threadId={
+                    threadId={threadId}
+                    canLaunch={
                       p.id === currentId ||
-                      thread?.workEnvironmentIds.includes(p.id)
-                        ? threadId
-                        : undefined
+                      !!thread?.workEnvironmentIds.includes(p.id)
                     }
                   />
                 )}
@@ -476,8 +483,8 @@ function Projects({
           </article>
         ))}
       <p>
-        Ready environments only. Installed means registered on disk. Review
-        Claude hooks in Claude Code.
+        Ready folders in this project only. Installed means registered on disk.
+        Review Claude hooks in Claude Code.
       </p>
     </section>
   );
@@ -767,156 +774,6 @@ function useGroupKeys(groups: Issue[][]) {
   return keys;
 }
 
-const outcomes = {
-  blocked: "Blocked",
-  incomplete: "Inspection incomplete",
-  excepted: "Exception applied",
-  invalid: "Invalid bb.toml · exceptions disabled",
-};
-
-function Submissions({ id }: { id: string }) {
-  const client = useRpc<typeof rpc>();
-  const [data, set] = useState<{
-    project: string;
-    entries: Submission[];
-  } | null>();
-  const [picker, openPicker] = useState(false);
-  const seq = useRef(0);
-  const refresh = useCallback(() => {
-    const ticket = ++seq.current;
-    void client
-      .call("submissions", { id })
-      .then((result) => {
-        if (ticket === seq.current) set(result);
-      })
-      .catch(() => {
-        if (ticket === seq.current) set(null);
-      });
-  }, [client, id]);
-  useRealtime("submissions", refresh);
-  useEffect(() => {
-    refresh();
-    const timer = setInterval(refresh, 30000);
-    return () => {
-      ++seq.current;
-      clearInterval(timer);
-    };
-  }, [refresh]);
-  return (
-    <section>
-      <h3>Plugin submissions</h3>
-      <p>
-        Blocks and exception decisions from this project in the last 15 minutes.
-        A blocked request may have no chat event.
-      </p>
-      {!data ? (
-        <p>{data === null ? "History unavailable" : "Loading…"}</p>
-      ) : (
-        <>
-          <code>{data.project}</code>
-          {data.entries.length === 0 && <p>No recent decisions.</p>}
-          {data.entries.map((entry, i) => (
-            <div className="submission" key={i}>
-              <div className="line">
-                <strong>{outcomes[entry.outcome]}</strong>
-                <time>{new Date(entry.at).toLocaleTimeString()}</time>
-              </div>
-              <div>
-                {entry.plugin}
-                {entry.operation && " · " + entry.operation}
-              </div>
-              {entry.kind && (
-                <p>
-                  {categoryLabel(entry.kind)} · line {entry.line}
-                  {entry.presets && " · " + entry.presets.join(", ")}
-                </p>
-              )}
-            </div>
-          ))}
-          <p>
-            Manage personal exceptions on the BB server in{" "}
-            <code>~/.config/ai-privacy-guard/bb.toml</code>
-          </p>
-          <details onToggle={(e) => openPicker(e.currentTarget.open)}>
-            <summary>Choose project and plugin IDs</summary>
-            {picker && <ScopePicker project={data.project} />}
-          </details>
-        </>
-      )}
-    </section>
-  );
-}
-
-function ScopePicker({ project }: { project: string }) {
-  const sdk = useSdk();
-  const [choices, set] = useState<{
-    projects: { name: string; id: string }[];
-    plugins: { name: string | null; id: string }[];
-  } | null>();
-  const [ids, select] = useState({
-    projects: [project],
-    plugins: [] as string[],
-  });
-  useEffect(() => {
-    let active = true;
-    Promise.all([
-      sdk.projects.list({ includePersonal: true }),
-      sdk.plugins.list(),
-    ])
-      .then(([projects, result]) => {
-        if (active) set({ projects, plugins: result.plugins });
-      })
-      .catch(() => {
-        if (active) set(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [sdk]);
-  if (!choices)
-    return <p>{choices === null ? "IDs unavailable" : "Loading…"}</p>;
-  return (
-    <>
-      {(["projects", "plugins"] as const).map((key) => (
-        <label key={key}>
-          {key}
-          <select
-            multiple
-            value={ids[key]}
-            onChange={(event) =>
-              select({
-                ...ids,
-                [key]: Array.from(
-                  event.currentTarget.selectedOptions,
-                  (o) => o.value,
-                ),
-              })
-            }
-          >
-            {choices[key].map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name && item.name + " · "}
-                {item.id}
-              </option>
-            ))}
-          </select>
-        </label>
-      ))}
-      {ids.plugins.length > 0 && ids.projects.length > 0 && (
-        <>
-          <p>
-            Copy these two lines into a rule. All selected combinations apply.
-          </p>
-          <pre>
-            projects = {JSON.stringify(ids.projects)}
-            {"\n"}plugins = {JSON.stringify(ids.plugins)}
-          </pre>
-        </>
-      )}
-    </>
-  );
-}
-
 // A legacy target may share its start byte with a different current match.
 // Resolve its complete identity before allowing the panel to highlight it.
 function useFindingTarget(reference?: string) {
@@ -951,16 +808,89 @@ function useFindingTarget(reference?: string) {
   return resolved?.reference === reference ? resolved?.target : undefined;
 }
 
-function Panel({ threadId }: ThreadProps) {
+const sections = ["Context", "Submissions", "Git"] as const;
+type Section = (typeof sections)[number];
+type SectionProps = ThreadProps & {
+  destination: ReturnType<typeof experimental_useFixedTabTarget<string>>;
+};
+
+function Panel(props: ThreadProps) {
+  return <Privacy key={props.threadId} {...props} />;
+}
+
+function Privacy(props: ThreadProps) {
+  const id = React.useId();
+  const destination = experimental_useFixedTabTarget(tab);
+  const [selected, select] = useState<Section>("Context");
+  const section = destination
+    ? destination.target === "requests"
+      ? "Git"
+      : "Context"
+    : selected;
+  // Retain the section after its content consumes the transient BB target.
+  React.useLayoutEffect(() => {
+    select(section);
+  }, [section]);
+  function choose(next: Section) {
+    destination?.clear();
+    select(next);
+  }
+  return (
+    <div className="apg">
+      <div className="privacy-tabs" role="tablist" aria-label="Privacy">
+        {sections.map((name, index) => (
+          <button
+            key={name}
+            id={id + name}
+            role="tab"
+            aria-selected={section === name}
+            aria-controls={id}
+            tabIndex={section === name ? 0 : -1}
+            onClick={() => choose(name)}
+            onKeyDown={(event) => {
+              const next =
+                event.key === "ArrowRight"
+                  ? (index + 1) % sections.length
+                  : event.key === "ArrowLeft"
+                    ? (index + sections.length - 1) % sections.length
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? sections.length - 1
+                        : undefined;
+              if (next === undefined) return;
+              event.preventDefault();
+              choose(sections[next]);
+              event.currentTarget.parentElement
+                ?.querySelectorAll("button")
+                [next]?.focus();
+            }}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      <div role="tabpanel" id={id} aria-labelledby={id + section}>
+        {section === "Git" ? (
+          <GitPanel {...props} destination={destination} />
+        ) : section === "Submissions" ? (
+          <Submissions id={props.threadId} />
+        ) : (
+          <ContextPanel {...props} destination={destination} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ContextPanel({ threadId, destination }: SectionProps) {
   const report = useReport(threadId),
     client = useRpc<typeof rpc>(),
     { values } = useSettings();
-  const [page, show] = useState<"review" | "submissions">("review"),
-    [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState("");
   const explain = useExplain(threadId, setNotice);
   useRealtime("reports", () => setNotice(""));
   const [suppressed, toggle] = useState(false);
-  const destination = experimental_useFixedTabTarget(tab);
   const contextRoot = useRef<HTMLDivElement>(null);
   const targetId = useFindingTarget(destination?.target);
   const target = targetId
@@ -970,7 +900,6 @@ function Panel({ threadId }: ThreadProps) {
     : undefined;
   React.useLayoutEffect(() => {
     if (!destination) return;
-    show("review");
     if (
       destination.target === "active" ||
       destination.target === "suppressed"
@@ -1005,135 +934,120 @@ function Panel({ threadId }: ThreadProps) {
       .catch(() => setNotice("Report changed. Try again."));
   };
   return (
-    <div className="apg" ref={contextRoot}>
-      <div className="buttons">
-        <button aria-pressed={page === "review"} onClick={() => show("review")}>
-          Review
-        </button>
-        <button
-          aria-pressed={page === "submissions"}
-          onClick={() => show("submissions")}
-        >
-          Submissions
-        </button>
-      </div>
-      {page === "submissions" ? (
-        <Submissions key={threadId} id={threadId} />
-      ) : (
-        <section>
-          <h3>Possible exposures</h3>
-          {visible.counts.unique > 0 && (
-            <p>
-              Drag a finding into chat to mention its location or click to open
-              its event. Marking a value as not secret also hides new matches in
-              other fields in this thread.
-            </p>
-          )}
+    <div ref={contextRoot}>
+      <section>
+        <h3>Possible exposures</h3>
+        {visible.counts.unique > 0 && (
           <p>
-            {values?.enabled ? (
-              <>
-                Send · {modeName("dispatchMode")}
-                <br />
-                Audit · {modeName("auditMode")}
-                <br />
-                Attachments sent unchecked
-              </>
-            ) : (
-              "Automatic checks off · enable in plugin settings"
-            )}
+            Drag a finding into chat to mention its location or click to open
+            its event. Marking a value as not secret also hides new matches in
+            other fields in this thread.
           </p>
-          {report?.invalidExceptions && (
-            <p role="status">
-              Last plugin audit found invalid bb.toml. Personal exceptions were
-              disabled.
-            </p>
-          )}
-          {(report?.dispatchFallback || !!report?.fallbacks) && (
-            <p role="status">
-              Model unavailable · rules used{" "}
-              {report.dispatchFallback ? "on last submission " : ""}
-              {report.fallbacks
-                ? "on " + report.fallbacks + " recorded events"
-                : ""}
-            </p>
-          )}
-          <button
-            disabled={values?.auditMode === "off"}
-            onClick={() => {
-              setNotice("Review requested…");
-              client
-                .call("rescan", { id: threadId })
-                .then((ok) => {
-                  if (!ok) setNotice("Enable recorded event checks first");
-                })
-                .catch(() => setNotice("Request failed"));
-            }}
-          >
-            Scan session history
-          </button>
-          <p role="status">
-            {notice ||
-              (!report
-                ? "Report unavailable"
-                : report.incomplete
-                  ? "Scan incomplete"
-                  : report.cursor
-                    ? "Checked through event " + report.cursor
-                    : "No events checked yet")}
-          </p>
-          <div className="buttons">
-            <button aria-pressed={!suppressed} onClick={() => toggle(false)}>
-              Active ({active.length})
-            </button>
-            <button aria-pressed={suppressed} onClick={() => toggle(true)}>
-              Suppressed ({hidden.length})
-            </button>
-            {reviewable.length > 0 && (
-              <button
-                disabled={reviewable.some((g) => g.some((i) => !i.location))}
-                title="Start a review of this list in Side chat with conversation history and masked usage."
-                onClick={() => void explain(suppressed)}
-              >
-                Explain all
-              </button>
-            )}
-            {!suppressed && active.length > 1 && (
-              <button onClick={() => change(active.map(issueKey), true)}>
-                Dismiss all
-              </button>
-            )}
-          </div>
-          {visible.groups.length > 0 && <p>{describeCounts(visible.counts)}</p>}
-          {report?.legacyTruncated ? (
-            <p>
-              Use Scan session history to check for earlier findings that the
-              previous version may have omitted.
-            </p>
+        )}
+        <p>
+          {values?.enabled ? (
+            <>
+              Send · {modeName("dispatchMode")}
+              <br />
+              Audit · {modeName("auditMode")}
+              <br />
+              Attachments sent unchecked
+            </>
           ) : (
-            report &&
-            groupIssues(report.issues).counts.needsRescan && (
-              <p>
-                Use Scan session history to compare older matches with new ones.
-              </p>
-            )
+            "Automatic checks off · enable in plugin settings"
           )}
-          {visible.groups.map((group, index) => (
-            <ExposureGroup
-              key={JSON.stringify([threadId, suppressed, groupKeys[index]])}
-              threadId={threadId}
-              group={group}
-              target={target && group.includes(target) ? target : undefined}
-              onLocated={() => destination?.clear()}
-              change={change}
-              explain={() => void explain(suppressed, group[0])}
-            />
-          ))}
-          <p>
-            Opening an event may reveal the original value. Rotate exposed
-            credentials.
+        </p>
+        {report?.invalidExceptions && (
+          <p role="status">
+            Last plugin audit found invalid bb.toml. Personal exceptions were
+            disabled.
           </p>
-        </section>
-      )}
+        )}
+        {(report?.dispatchFallback || !!report?.fallbacks) && (
+          <p role="status">
+            Model unavailable · rules used{" "}
+            {report.dispatchFallback ? "on last submission " : ""}
+            {report.fallbacks
+              ? "on " + report.fallbacks + " recorded events"
+              : ""}
+          </p>
+        )}
+        <button
+          disabled={values?.auditMode === "off"}
+          onClick={() => {
+            setNotice("Review requested…");
+            client
+              .call("rescan", { id: threadId })
+              .then((ok) => {
+                if (!ok) setNotice("Enable recorded event checks first");
+              })
+              .catch(() => setNotice("Request failed"));
+          }}
+        >
+          Scan session history
+        </button>
+        <p role="status">
+          {notice ||
+            (!report
+              ? "Report unavailable"
+              : report.incomplete
+                ? "Scan incomplete"
+                : report.cursor
+                  ? "Checked through event " + report.cursor
+                  : "No events checked yet")}
+        </p>
+        <div className="buttons">
+          <button aria-pressed={!suppressed} onClick={() => toggle(false)}>
+            Active ({active.length})
+          </button>
+          <button aria-pressed={suppressed} onClick={() => toggle(true)}>
+            Suppressed ({hidden.length})
+          </button>
+          {reviewable.length > 0 && (
+            <button
+              disabled={reviewable.some((g) => g.some((i) => !i.location))}
+              title="Start a review of this list in Side chat with conversation history and masked usage."
+              onClick={() => void explain(suppressed)}
+            >
+              Explain all
+            </button>
+          )}
+          {!suppressed && active.length > 1 && (
+            <button onClick={() => change(active.map(issueKey), true)}>
+              Dismiss all
+            </button>
+          )}
+        </div>
+        {visible.groups.length > 0 && <p>{describeCounts(visible.counts)}</p>}
+        {report?.legacyTruncated ? (
+          <p>
+            Use Scan session history to check for earlier findings that the
+            previous version may have omitted.
+          </p>
+        ) : (
+          report &&
+          groupIssues(report.issues).counts.needsRescan && (
+            <p>
+              Use Scan session history to compare older matches with new ones.
+            </p>
+          )
+        )}
+        {visible.groups.map((group, index) => (
+          <ExposureGroup
+            key={JSON.stringify([threadId, suppressed, groupKeys[index]])}
+            threadId={threadId}
+            group={group}
+            target={target && group.includes(target) ? target : undefined}
+            onLocated={() => destination?.clear()}
+            change={change}
+            explain={() => void explain(suppressed, group[0])}
+          />
+        ))}
+        <p>
+          Opening an event may reveal the original value. Rotate exposed
+          credentials.
+        </p>
+      </section>
     </div>
   );
 }
@@ -1224,7 +1138,7 @@ export default definePluginApp((app) => {
       {
         id: "not-secret-once",
         label: "Not a secret · send once",
-        icon: "Shield",
+        icon: "ai-privacy-guard/shield",
         description:
           "Override BB Privacy Guard for this submission only. Other hooks still apply.",
         run: ({ composer }) =>
@@ -1234,16 +1148,9 @@ export default definePluginApp((app) => {
   });
   app.slots.experimental_tab({
     ...tab,
-    title: "Privacy · Context",
-    icon: "Shield",
+    title: "Privacy",
+    icon: "ai-privacy-guard/shield",
     component: Panel,
-    layout: "padded",
-  });
-  app.slots.experimental_tab({
-    ...gitTab,
-    title: "Privacy · Git",
-    icon: "Shield",
-    component: GitPanel,
     layout: "padded",
   });
   app.slots.experimental_tab({
@@ -1253,7 +1160,7 @@ export default definePluginApp((app) => {
     component: GitReviewPanel,
     layout: "flush",
     run: ({ panel }) => {
-      panel.openTab({ tab: gitTab });
+      panel.openTab({ tab, target: "requests" });
     },
   });
   app.slots.experimental_threadHeaderRow({ id: "exposure", component: Alert });

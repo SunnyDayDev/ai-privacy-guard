@@ -81,3 +81,30 @@ class Models(unittest.TestCase):
             answer = process(req)
         self.assertEqual(call.call_args.args[1]["options"], settings)
         self.assertEqual(answer["options"], dict(model="demo", **settings))
+
+    def test_service_rejects_incompatible_requests(self):
+        query = dict(version=1, model="demo", profile="context",
+                     text="Я demo", options={"threshold": 0.4})
+        self.assertEqual(infer(query, Demo())["spans"], [[3, 7, "SECRET"]])
+        for change in (dict(version=True), dict(model="other"), dict(extra=True),
+                       dict(profile="mask"), dict(text="Я" * 262145),
+                       dict(options={"nested": ["Я" * 8192]})):
+            with self.subTest(field=next(iter(change))), patch.object(Demo, "spans") as spans:
+                with self.assertRaises((ValueError, OverflowError)):
+                    infer(dict(query, **change), Demo())
+                spans.assert_not_called()
+
+    def test_invalid_span_rejects_entire_prediction_set(self):
+        query = dict(version=1, model="demo", profile="git", text="demo", options={})
+        valid = (0, 4, "SECRET")
+        for invalid in [(True, 4, "SECRET"), (0, 2.5, "SECRET"), (1, 1, "SECRET"),
+                        (3, 2, "SECRET"), (-1, 1, "SECRET"), (0, 5, "SECRET"),
+                        (0, 1, "UNKNOWN")]:
+            with self.subTest(span=invalid), patch.object(Demo, "spans", return_value=[valid, invalid]):
+                with self.assertRaises(ValueError):
+                    infer(query, Demo())
+                with self.assertRaises(ValueError):
+                    process(dict(batch(), items=[dict(id="1", text="demo")]), Demo())
+        with patch.object(Demo, "spans", return_value=[valid] * 16001):
+            with self.assertRaises(ValueError):
+                infer(query, Demo())

@@ -3,7 +3,7 @@ name: privacy-filter
 description: Review local AI Privacy Guard hook status and handle potential exposures in BB.
 ---
 
-Use Privacy · Context to review suspected events and Privacy · Git for project hooks.
+Use Privacy → Context to review suspected events and Privacy → Git for project hooks.
 Drag a finding into the composer to request masked usage for its group.
 Privacy Guard uses `[SECRET]` for inspection. Ordinary mentions grant
 read-only context access in the receiving chat for the current request.
@@ -40,7 +40,7 @@ Do not query internal RPCs or read BB state to reconstruct a review.
 
 If a dragged mention expires, ask the reviewer to send it again. Never fetch its original value.
 The CLI command `privacy-guard status` reads registrations in the current folder.
-Install hooks only at the user's request. In Privacy · Git → Project hooks,
+Install hooks only at the user's request. In Privacy → Git → Project hooks,
 use Check trust for the selected folder. Check both Enabled and trust for
 each Codex handler. Untrusted and Modified require review. Not listed,
 Unknown and Trust unavailable cannot establish trust. Use Refresh trust
@@ -56,7 +56,7 @@ recommend rotation if an actual credential reached the conversation.
 Do not approve your own exceptions or bypass a blocked operation.
 
 For a pending Git request, direct the reviewer to **Review** beside
-**Allow commit** or **Allow push** in Privacy · Git. A separate tab lists the findings.
+**Allow commit** or **Allow push** in Privacy → Git. A separate tab lists the findings.
 The reviewer can toggle individual snippets or all of them and approve
 from the header. For an unused approval, **Review** remains available
 beside **Revoke**. Leave these actions to the reviewer.
@@ -69,7 +69,7 @@ sections in `.ai-privacy-guard.toml` require exact local trust by default.
 BB uses the current ready primary-host worktree, otherwise server defaults.
 Use Scan session history after policy changes. Keep approval with the user.
 
-Use Privacy · Context → Submissions for recent plugin dispatch blocks and exceptions
+Use Privacy → Submissions for recent plugin dispatch blocks and exceptions
 in the current project. Entries expire after 15 minutes. A blocked request
 may have no thread event. Choose project and plugin IDs to build scope
 lists. The BB server reads personal rules from

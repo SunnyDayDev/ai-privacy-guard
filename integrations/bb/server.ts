@@ -492,22 +492,36 @@ export default function plugin(bb: BbPluginApi) {
     const config = await settings.get();
     if (config.enabled && config.auditMode !== "off") await audit(thread.id);
   });
-  async function environments() {
+  async function projectThread(threadId: string) {
+    const thread = await bb.sdk.threads.get({ threadId });
+    if (thread.id !== threadId || !thread.projectId)
+      throw new Error("Project unavailable");
+    return thread;
+  }
+  async function environments(projectId: string) {
     const rows = [];
     for (let offset = 0; ; offset += 100) {
-      const page = await bb.sdk.environments.list({ limit: 100, offset });
+      const page = await bb.sdk.environments.list({
+        projectId,
+        status: "ready",
+        limit: 100,
+        offset,
+      });
       rows.push(...page);
       if (page.length < 100) break;
     }
-    return rows.filter((e) => e.path && e.status === "ready");
+    return rows.filter(
+      (e) => e.projectId === projectId && e.path && e.status === "ready",
+    );
   }
   async function gitEnvironment(id: string) {
     const env = await bb.sdk.environments.get({ environmentId: id });
     if (env.id !== id || !env.path || env.status !== "ready")
       throw new Error("Environment unavailable");
-    return { path: env.path, hostId: env.hostId };
+    return { path: env.path, hostId: env.hostId, projectId: env.projectId };
   }
   async function selectedProject({
+    threadId,
     id,
     path,
     hostId,
@@ -515,11 +529,17 @@ export default function plugin(bb: BbPluginApi) {
     id: string;
     path: string;
     hostId: string;
+    threadId: string;
   }) {
+    const thread = await projectThread(threadId);
     const env = await gitEnvironment(id);
-    if (env.path !== path || env.hostId !== hostId)
+    if (
+      env.projectId !== thread.projectId ||
+      env.path !== path ||
+      env.hostId !== hostId
+    )
       throw new Error("Environment changed");
-    return env;
+    return { env, thread };
   }
   bb.rpc.register(rpc, {
     async openCodex(target, { experimental_caller, experimental_signal }) {
@@ -527,12 +547,10 @@ export default function plugin(bb: BbPluginApi) {
         if (experimental_caller.kind !== "client") throw new Error();
         const { id: environmentId, threadId } = target;
         const verify = async () => {
-          const env = await selectedProject(target);
-          const thread = await bb.sdk.threads.get({ threadId });
+          const { env, thread } = await selectedProject(target);
           if (
-            thread.id !== threadId ||
-            (thread.environmentId !== environmentId &&
-              !thread.workEnvironmentIds.includes(environmentId))
+            thread.environmentId !== environmentId &&
+            !thread.workEnvironmentIds.includes(environmentId)
           )
             throw new Error();
           return env;
@@ -580,7 +598,9 @@ export default function plugin(bb: BbPluginApi) {
     async codexTrust(target, { experimental_caller, experimental_signal }) {
       try {
         if (experimental_caller.kind !== "client") throw new Error();
-        const { path, hostId } = await selectedProject(target);
+        const {
+          env: { path, hostId },
+        } = await selectedProject(target);
         const result = await host.call(
           "codexTrust",
           { path },
@@ -673,10 +693,12 @@ export default function plugin(bb: BbPluginApi) {
       }
       return result;
     },
-    async projects() {
-      const projects = await bb.sdk.projects.list({ includePersonal: true });
+    async projects({ threadId }) {
+      const { projectId } = await projectThread(threadId);
+      const project = await bb.sdk.projects.get({ projectId });
+      if (project.id !== projectId) throw new Error("Project unavailable");
       const rows = [];
-      for (const env of await environments()) {
+      for (const env of await environments(projectId)) {
         const path = env.path!;
         const hooks = await host
           .call(
@@ -686,8 +708,7 @@ export default function plugin(bb: BbPluginApi) {
           )
           .catch(() => null);
         rows.push({
-          name:
-            projects.find((p) => p.id === env.projectId)?.name ?? env.projectId,
+          name: project.name,
           id: env.id,
           hostId: env.hostId,
           path,
@@ -696,11 +717,9 @@ export default function plugin(bb: BbPluginApi) {
       }
       return rows;
     },
-    async install({ id, path, operation }) {
-      const env = (await environments()).find(
-        (e) => e.id === id && e.path === path,
-      );
-      if (!env) throw new Error("Environment changed");
+    async install(target) {
+      const { env } = await selectedProject(target);
+      const { id, path, operation } = target;
       const hooks = await host.call(
         "hooks",
         { path, operation },

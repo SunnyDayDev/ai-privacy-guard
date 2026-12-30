@@ -110,7 +110,7 @@ installed. Check each status and review tracked hook files before committing.
 Run `privacy-guard init git` again after updating from v0.3.0 to install
 post-commit and pass destination metadata to pre-push. An old managed
 pre-push hook shows as `outdated` in `privacy-guard status`. In BB use
-**Privacy · Git → Project hooks → Update Git hooks** for the current folder.
+**Privacy → Git → Project hooks → Update Git hooks** for the current folder.
 Review the modified files if your project tracks its Git hooks.
 Retry a blocked push to create a request after upgrading.
 
@@ -164,7 +164,7 @@ to **approve**. Retry the original operation with the same content,
 branch and parents. A different tree cannot use this permission.
 
 In BB, click **Git · Review commit** or **Git · Review push** under the
-thread title to open the request list in **Privacy · Git**. This also
+thread title to open the request list in **Privacy → Git**. This also
 collapses **Project hooks** if it was open. Check the worktree path and
 click **Review** beside **Allow commit** or **Allow push**. This opens a
 separate tab listing all findings. Every snippet starts hidden. Click an
@@ -180,7 +180,7 @@ panel or losing focus hides all snippets. Only the list scrolls.
 Use **Allow commit** or **Allow push** in the header to approve the request
 and close its review tab. For a combined approval, enter the destination
 in the review tab and choose **Allow commit and push**. A blank destination
-approves only the commit. You can also approve or reject in **Privacy · Git**.
+approves only the commit. You can also approve or reject in **Privacy → Git**.
 While an approval is unused, **Review** remains available beside **Revoke**.
 Reopening the findings leaves the approval intact. **Revoke** in the review
 header removes the approval and closes the tab.
@@ -545,10 +545,13 @@ manage projects. You can add the plugin separately with Git on PATH.
 bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.3.0 --plugin ai-privacy-guard
 ```
 
-1. Open **Privacy · Git → Project hooks** in the thread side panel. Check the
-   environment path, choose an integration and confirm. Only ready environments
-   with a folder appear. Installation follows the environment to its host.
-2. Open **Privacy · Context → Review → Scan session history**. An alert below the
+Open the shield in the thread side panel. Privacy has three tabs for the
+thread report (Context), recent plugin decisions (Submissions) and Git.
+
+1. Open **Privacy → Git → Project hooks**. Check the
+   environment path, choose an integration and confirm. Only ready folders in
+   the thread’s project appear, with the current environment first. Installation follows the environment to its host.
+2. Open **Privacy → Context → Scan session history**. An alert below the
    thread title opens **Active**, even from **Submissions** or **Suppressed**.
    Select a flag to jump to the original event.
    Enable **Organize → Rows → Metadata** for sidebar counts.
@@ -558,7 +561,7 @@ bb plugin install git:https://github.com/SunnyDayDev/ai-privacy-guard.git@v0.3.0
 
 #### Check Codex hook trust
 
-In **Privacy · Git → Project hooks**, find the correct folder and choose
+In **Privacy → Git → Project hooks**, find the correct folder and choose
 **Check trust**. Installation checks files on disk. The separate check asks
 Codex on that host about UserPromptSubmit, PreToolUse and PostToolUse.
 Read both the trust label and Enabled or Disabled for each handler.
@@ -583,7 +586,7 @@ The plugin looks for Codex in the host account's `~/.local/bin`, then
 configured with another executable or account can report different results.
 Use **Refresh trust** after reviewing hooks. Running sessions can have
 different settings. A snapshot cannot confirm that a past tool result
-was inspected. Reopen or refresh the project list to discard the snapshot.
+was inspected. Reopen or refresh the folder list to discard the snapshot.
 
 #### Dispatch and audit
 
@@ -666,7 +669,7 @@ composer to add an inline mention such as **Model Secret #342**.
 Dropping leaves the message unsent. Click the eye in the draft or sent
 message to reveal just the match for ten seconds. Click again to hide it.
 The value stays out of the draft and the copied mention. Click the label
-to open Privacy · Context and briefly highlight the finding in the source
+to open Privacy → Context and briefly highlight the finding in the source
 thread. A collapsed group stays closed and identifies the linked event.
 Clicking the finding itself still opens the original event.
 Sending gives the agent a UUID and instructions to request masked usage.
@@ -742,7 +745,7 @@ wrong. Rotate real credentials even if the agent marks them as examples.
 
 #### Plugin submissions and personal exceptions
 
-When a plugin cannot start a conversation, open **Privacy · Context → Submissions**
+When a plugin cannot start a conversation, open **Privacy → Submissions**
 from any thread in the same project. Guard shows recent blocks, inspection
 failures, invalid rule sets and applied exceptions. A rejection can precede
 the first recorded turn. It does not count as an exposure. The server keeps
@@ -870,7 +873,7 @@ The plugin matches the exact text of a recorded user field for two minutes
 in memory. A restart, a split message or rewritten text can require manual
 dismissal. This one-time action does not suppress later matches.
 
-In **Privacy · Context → Review**, **Mark all as not secret (3)** dismisses all three
+In **Privacy → Context**, **Mark all as not secret (3)** dismisses all three
 occurrences in the group. Expand the code and open **···** beside an
 occurrence to use **Not a secret** on that occurrence alone. **Dismiss all** applies to the whole active list.
 Hidden findings stay in **Suppressed** without alerts or counts. Use

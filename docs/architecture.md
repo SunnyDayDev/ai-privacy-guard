@@ -18,6 +18,26 @@ Prefer small functions, explicit error paths, immutable data and composition.
 | BB | Dispatch checks, local project setup, review and navigation |
 | User | Decide whether to proceed with a specific ambiguous staged change |
 
+## Contract boundaries
+
+UI and integration adapters own lifecycle events, transport and presentation.
+The CLI owns inspection policy and Git review decisions. The worker and
+model adapters provide bounded predictions and redaction for the CLI and
+other applications. A mail client can call Worker API v1 directly. Keeping
+that contract separate from Model API v1 lets applications share validation
+and masking while individual model services change independently.
+
+Model predictions use character coordinates inside an adapter and bytes
+on the wire. One span validator checks half-open ranges and vocabulary in
+the caller's units. Each byte boundary also verifies character alignment.
+This avoids a shared assumption that a character occupies one byte.
+
+An agent hook and BB audit are independent observers. PostToolUse receives
+the tool response at execution time. BB can later inspect only fields the
+provider included in the recorded event. A successful scan of arguments
+cannot certify an omitted result. Reading a destination file to reconstruct
+a missing result would cross the original inspection boundary.
+
 The BB adapter invokes the same executable as the agent hooks. Installation
 never depends on BB being present. A user-level configuration can require
 additional detectors. A repository cannot set an executable in that file.
@@ -112,8 +132,19 @@ threads. The header and panel query visible environments on focus and
 every 15 seconds. The host skips CLI review queries in ordinary repositories
 that have no review store.
 
-BB separates the thread report and Git inbox into fixed tabs. Header alerts
-target active exposures or pending Git requests even in already mounted tabs.
+One fixed Privacy panel owns navigation to Context, Submissions and Git.
+Switching sections unmounts the previous view, including temporary reveals.
+The selected section survives consumption of BB's transient target. A thread
+change resets the selection. Header alerts and finding links choose a
+section before resolving the list, occurrence or pending requests.
+
+Project hooks takes the thread ID and resolves its project on the server.
+Environment lookup filters by project and readiness before any host probe.
+Binding the host, environment, path and thread on each action prevents a
+stale row from redirecting installation or trust checks to another project.
+A project can own several worktrees. Only environments attached to the
+thread support opening a Codex terminal.
+
 Review opens an action tab keyed by environment and request IDs. The tab reloads
 the request or unused approval and hook status from its environment. Restored tabs start
 hidden. The list stores visibility in memory and requests snippets as
@@ -267,7 +298,7 @@ a small eye button using a portal into a shadow root so the editor's
 text and serialized mention HTML never include the revealed value.
 It checks the source location on activation and discards the control when
 the mention changes or disappears. This integration depends on BB's
-mention markup. If BB removes the control, use Privacy · Context.
+mention markup. If BB removes the control, use Privacy → Context.
 
 The assistant Markdown directive `::privacy-finding{id="UUID"}` uses the
 message's thread and one finding UUID. The renderer resolves location
@@ -299,3 +330,20 @@ Plugin attribution is a scope filter within the local account trust boundary.
 A plugin update can reuse the same ID. The server reads personal exceptions
 on each scoped check. Diagnostics are bounded, transient and independent
 of recorded exposure reports.
+
+
+## Future history and device access
+
+The preferred direction is machine-local history. BB could aggregate its
+provider sessions on demand and a standalone client could read the same
+local records. Session identifiers would scope duplicate suppression.
+Thread deletion covers only BB-owned data. A provider can delete or
+archive sessions independently, so retention needs its own policy.
+
+Encrypted excerpts remain a design option. A store key wrapped for each
+device could support background recording and separate user presence
+checks for viewing. Key access would sit behind a provider boundary so a
+local biometric flow could coexist with headless recording. Enrolment,
+revocation and recovery require a threat model before storing excerpts.
+Current Git snippets use ephemeral transfer keys and BB context relies on
+the original event. Neither provides a cross-device vault.

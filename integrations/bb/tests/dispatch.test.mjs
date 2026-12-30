@@ -145,8 +145,9 @@ test("preset labels accept only distinct built-in names", async () => {
   }
 });
 
-test("project setup uses the host and rejects stale paths", async (t) => {
+test("Project hooks only probes ready folders of the selected project", async (t) => {
   const { default: plugin } = await import("../server.ts");
+  const thread = { id: "thread", projectId: "project" };
   const env = {
     projectId: "project",
     hostId: "host",
@@ -154,11 +155,28 @@ test("project setup uses the host and rejects stale paths", async (t) => {
     status: "ready",
     path: "/demo",
   };
+  const other = { ...env, projectId: "other", id: "elsewhere", path: "/other" };
+  const pages = [];
   const { bb, harness } = createFakePluginHost({
     pluginId: "ai-privacy-guard",
     sdk: {
-      projects: { list: async () => [{ id: "project", name: "Demo" }] },
-      environments: { list: async () => [env] },
+      threads: { get: async () => thread },
+      projects: {
+        get: async ({ projectId }) => ({ id: projectId, name: "Demo" }),
+      },
+      environments: {
+        get: async ({ environmentId }) =>
+          environmentId === env.id ? env : other,
+        list: async (args) => {
+          pages.push(args);
+          return [
+            env,
+            other,
+            { ...env, id: "busy", status: "creating" },
+            { ...env, id: "empty", path: null },
+          ];
+        },
+      },
     },
     experimental_callHostRpc: async ({ input }) => ({
       codex: input.operation === "codex" ? "installed" : "missing",
@@ -166,23 +184,34 @@ test("project setup uses the host and rejects stale paths", async (t) => {
   });
   t.after(() => harness.lifecycle.dispose());
   plugin(bb);
-  const [p] = await harness.callRpc("projects", null);
-  assert.equal(p.hooks.codex, "missing");
+  const scope = { threadId: thread.id };
+  const rows = await harness.callRpc("projects", scope);
+  assert.deepEqual(pages, [
+    { projectId: "project", status: "ready", limit: 100, offset: 0 },
+  ]);
   assert.deepEqual(
-    await harness.callRpc("install", {
-      id: p.id,
-      path: p.path,
-      operation: "codex",
-    }),
-    { codex: "installed" },
+    rows.map((p) => p.path),
+    ["/demo"],
   );
-  await assert.rejects(
-    harness.callRpc("install", {
-      id: p.id,
-      path: "/other",
-      operation: "codex",
-    }),
-  );
+  assert.equal(rows[0].hooks.codex, "missing");
+  const target = { ...scope, id: env.id, path: env.path, hostId: env.hostId };
+  const install = (change = {}) =>
+    harness.callRpc("install", { ...target, operation: "codex", ...change });
+  assert.deepEqual(await install(), { codex: "installed" });
+  for (const change of [
+    { path: "/other" },
+    { hostId: "moved" },
+    { id: other.id, path: other.path },
+  ]) {
+    await assert.rejects(install(change));
+  }
+  thread.projectId = "other";
+  await assert.rejects(install());
+  await assert.rejects(harness.callRpc("codexTrust", target));
+  thread.projectId = "";
+  await assert.rejects(harness.callRpc("projects", scope));
+  await assert.rejects(harness.callRpc("projects", null));
+  assert.equal(pages.length, 1);
   assert.equal(harness.experimental_hostRpcCalls.length, 2);
 });
 
@@ -803,7 +832,12 @@ test("Git snippets travel encrypted from the host and only for the selected work
 
 test("Codex trust uses the selected host, excludes polling and rejects stale replies", async (t) => {
   const { default: plugin } = await import("../server.ts");
-  const target = { id: "env", path: "/demo", hostId: "remote" };
+  const target = {
+    id: "env",
+    path: "/demo",
+    hostId: "remote",
+    threadId: "thread",
+  };
   const env = { ...target, status: "ready", projectId: "demo" };
   const sample = "private" + "Diagnostics";
   const result = {
@@ -815,7 +849,8 @@ test("Codex trust uses the selected host, excludes polling and rejects stale rep
   const { bb, harness } = createFakePluginHost({
     pluginId: "ai-privacy-guard",
     sdk: {
-      projects: { list: async () => [] },
+      threads: { get: async () => ({ id: "thread", projectId: "demo" }) },
+      projects: { get: async () => ({ id: "demo", name: "Demo" }) },
       environments: { get: async () => env, list: async () => [env] },
     },
     experimental_callHostRpc: async ({ method, input, hostId }) => {
@@ -831,7 +866,7 @@ test("Codex trust uses the selected host, excludes polling and rejects stale rep
   });
   t.after(() => harness.lifecycle.dispose());
   plugin(bb);
-  const [row] = await harness.callRpc("projects", null);
+  const [row] = await harness.callRpc("projects", { threadId: "thread" });
   assert.equal(row.hostId, target.hostId);
   await harness.callRpc("gitInbox", { id: target.id, details: true });
   assert.deepEqual(
@@ -868,8 +903,9 @@ test("only client launches Codex in a verified thread environment with fixed arg
     path: "/demo",
     hostId: "remote",
   };
-  const env = { ...target, status: "ready" };
+  const env = { ...target, status: "ready", projectId: "project" };
   const thread = {
+    projectId: "project",
     id: "thread",
     environmentId: "current",
     workEnvironmentIds: ["env"],
@@ -934,4 +970,21 @@ test("only client launches Codex in a verified thread environment with fixed arg
   move = true;
   await assert.rejects(open());
   assert.equal(starts.length, 1);
+});
+
+test("MCP audit locates only the fields delivered in the recorded event", async () => {
+  const { eventView, locate } = await import("../exposure.ts");
+  const item = { type: "mcpToolCall", arguments: "query", status: "completed" };
+  const event = { type: "item/completed", id: "call", data: { item } };
+  const inputOnly = eventView(event);
+  assert(inputOnly.lines.some(({ source }) => source === "Tool input"));
+  assert(!inputOnly.lines.some(({ source }) => source === "Tool output"));
+  const full = eventView({
+    ...event,
+    data: { item: { ...item, result: "done\nexample" } },
+  });
+  const start = full.text.indexOf("example");
+  const match = locate(full, { start, end: start + 7 });
+  assert.equal(match.source, "Tool output");
+  assert.equal(match.line, 2);
 });

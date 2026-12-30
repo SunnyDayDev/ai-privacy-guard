@@ -19,7 +19,10 @@
     "name": "AI Privacy Guard [Experimental]",
     "description": "Check messages for credentials, review possible exposures and manage local hooks.",
     "branding": {
-      "icon": "Shield"
+      "icon": "./assets/shield.svg",
+      "experimental_icons": {
+        "shield": "./assets/shield.svg"
+      }
     },
     "server": "./server.ts",
     "app": "./app.tsx",

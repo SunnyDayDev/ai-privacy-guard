@@ -31,13 +31,7 @@ contexts even when the local model misses it.
 - **AND** unrelated cookie preferences and environment references remain outside these new findings
 - **AND** a password in URL user info still blocks even with an empty username
 
-#### Scenario: Preserve weak evidence in sensitive mode
-
-- **WHEN** a complete candidate span has weak evidence distributed across several tokens
-- **THEN** sensitive decoding discourages background tokens as well as rewarding span entry
-- **AND** balanced and legacy decoding are unchanged
-
-### Requirement: Improve coverage in bilingual messages
+### Requirement: Distinguish bilingual disclosures from lookalikes
 
 Inspection MUST recognize supplied authentication values in short Russian
 and English messages while keeping lookalike metadata and syntax distinct.
@@ -146,3 +140,21 @@ and English messages while keeping lookalike metadata and syntax distinct.
 - **AND** literal assignments and prompt arguments remain inspectable
 - **AND** the opt-in placeholder preset can match a complete bracketed English or Russian password instruction
 - **AND** the technical profile can remove a model prediction of a local connection URL without authentication or parameters, or a labeled job or boot UUID, but keeps credentials and signed URLs
+
+### Requirement: Classify strong and reviewable built-in signals
+
+Built-in inspection MUST keep strong credentials distinct from reviewable
+assignments even without an external detector.
+
+#### Scenario: Encounter a strong credential
+
+- **WHEN** an input contains a supported private key opening marker, provider token, JWT, Basic or Bearer credential or password in URL user info
+- **THEN** the corresponding category carries a block Decision
+- **AND** a nearby reviewable assignment cannot lower that Decision
+- **AND** merely naming an authorization scheme or a destination file is insufficient
+
+#### Scenario: Recognize sensitive URL parameters
+
+- **WHEN** a nonempty access token, API key, signature, secret or password follows a supported query parameter marker
+- **THEN** the built-in signed URL rule requests review of the parameter value
+- **AND** a plain link without a matching parameter or embedded credential does not trigger that rule

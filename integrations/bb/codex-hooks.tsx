@@ -29,9 +29,11 @@ type Check =
 export function CodexHooks({
   project,
   threadId,
+  canLaunch,
 }: {
   project: { id: string; hostId: string; path: string };
-  threadId?: string;
+  threadId: string;
+  canLaunch: boolean;
 }) {
   const client = useRpc<typeof rpc>();
   const navigate = useBbNavigate();
@@ -42,7 +44,7 @@ export function CodexHooks({
   const [check, setCheck] = useState<Check>("idle");
   const { id, hostId, path } = project;
   async function open() {
-    if (launching.current || !threadId) return;
+    if (launching.current || !canLaunch) return;
     launching.current = true;
     setBusy(true);
     setError("");
@@ -67,7 +69,7 @@ export function CodexHooks({
           );
         }
       } else
-        setError("Could not start Codex. Refresh projects and check the host.");
+        setError("Could not start Codex. Refresh folders and check the host.");
     } finally {
       launching.current = false;
       setBusy(false);
@@ -76,7 +78,12 @@ export function CodexHooks({
   async function refresh() {
     setCheck("loading");
     try {
-      const report = await client.call("codexTrust", { id, hostId, path });
+      const report = await client.call("codexTrust", {
+        threadId,
+        id,
+        hostId,
+        path,
+      });
       setCheck({ report, time: new Date().toLocaleTimeString() });
     } catch {
       setCheck("failed");
@@ -118,7 +125,7 @@ export function CodexHooks({
           </>
         )}
       </div>
-      {threadId ? (
+      {canLaunch ? (
         <>
           <div className="buttons">
             <button disabled={busy} onClick={open}>

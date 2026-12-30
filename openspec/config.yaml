@@ -4,12 +4,13 @@ skillsScope: project
 context: |
   Write all artifacts in English. Follow AGENTS.md and docs/architecture.md.
   Use openspec/README.md to find affected capabilities and check active changes.
-  Specify customer-facing behavior in product logic, the CLI, plugins and adapters.
-  Exclude development processes, repository maintenance, scripts, tooling,
-  model weights, specific models and settings.
-  If a task touches unspecified product behavior, verify and capture its
-  current behavior first. Limit coverage to the affected path and directly
-  related cases. Describe intended changes separately.
+  Cover all observable logic of published artifacts, including the installer,
+  CLI, agent and Git hooks, plugins and UI components, adapters and APIs.
+  Include user-visible settings, model contracts and supported options.
+  Exclude weights and prediction quality. Document processes in docs and
+  AGENTS.md and design decisions in docs/architecture.md.
+  Verify and capture missing current behavior separately from intended changes.
+  Maintain links to evidence and known gaps in openspec/README.md.
   For updates confined to openspec/, run npm run spec:check and skip application tests.
   Use Finding for an observation, Decision for the policy outcome, inspection
   for the check and exposure for sensitive content already visible.
@@ -22,6 +23,9 @@ rules:
     - Identify affected users, observable changes, existing capabilities and exclusions.
   specs:
     - Cover the expected outcome and a negative or boundary case for each changed behavior.
+    - For UI components, describe states, actions, cancellation, failure and recovery where applicable.
+    - For interfaces, cover accepted inputs, versioning, limits, outputs and incompatible responses.
+    - Keep implementation choices and development procedures out of behavior requirements.
     - For inspection changes, distinguish clean, Finding and incomplete outcomes and specify what may be disclosed.
   design:
     - Describe trust boundaries, compatibility and residual risks. Keep policy pure and external access in adapters.

@@ -1,6 +1,7 @@
 # Contributing
 
-Start with [the development rules](AGENTS.md). Propose a small change with
+Start with [the development rules](AGENTS.md) and the
+[specification and verification workflow](docs/development.md). Propose a small change with
 one observable outcome. Run the README checks in a disposable checkout.
 Include a regression test with synthetic text and describe coverage limits.
 Keep model downloads out of ordinary unit tests.

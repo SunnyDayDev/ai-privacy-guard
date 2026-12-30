@@ -11,7 +11,12 @@ import { trustReport } from "./codex-trust.ts";
 
 const folder = z.object({ path: z.string().min(1).max(4096) }).strict();
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
-const projectTarget = folder.extend({ id: identifier, hostId: identifier });
+const projectScope = z.object({ threadId: identifier }).strict();
+const projectTarget = folder.extend({
+  ...projectScope.shape,
+  id: identifier,
+  hostId: identifier,
+});
 
 export const operation = z.enum(["status", "codex", "claude", "git"]);
 const objectId = z.string().regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/);
@@ -142,7 +147,7 @@ const submission = z
 export type Submission = z.infer<typeof submission>;
 export const rpc = defineRpcContract({
   openCodex: {
-    input: projectTarget.extend({ threadId: identifier }),
+    input: projectTarget,
     output: identifier,
   },
   codexTrust: { input: projectTarget, output: trustReport },
@@ -198,7 +203,7 @@ export const rpc = defineRpcContract({
     output: z.record(z.string(), counts),
   },
   projects: {
-    input: z.null(),
+    input: projectScope,
     output: z.array(
       z.object({
         name: z.string(),
@@ -210,7 +215,7 @@ export const rpc = defineRpcContract({
     ),
   },
   install: {
-    input: z.object({ id: z.string(), path: z.string(), operation }),
+    input: projectTarget.extend({ operation: operation.exclude(["status"]) }),
     output: states,
   },
 });

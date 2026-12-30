@@ -1,7 +1,7 @@
 # AI Privacy Guard
 
-Check outgoing text locally and revisit suspected exposures in Privacy · Context.
-Use Privacy · Git to install hooks and inspect the current folder's requests.
+Check outgoing text locally and revisit suspected exposures in Privacy → Context.
+Use Privacy → Git to install hooks and inspect the current folder's requests.
 Review opens a separate tab for the selected commit or push.
 Approve the exact snapshot and retry Git in the original client. Requires
 the privacy-guard CLI on the BB server and on each managed host. Automatic

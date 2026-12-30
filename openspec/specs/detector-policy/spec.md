@@ -131,3 +131,21 @@ The CLI MUST combine personal defaults with explicitly trusted project settings.
 - **THEN** the CLI uses the trusted index policy or explicitly selected worktree policy
 - **AND** an edited untrusted snapshot cannot introduce exceptions or replace personal detector profiles
 - **AND** BB uses personal defaults without an available local project
+
+### Requirement: Keep Git detector outcomes distinct
+
+Git inspection MUST retain the origin of weak signals when applying policy.
+
+#### Scenario: Apply weak policy to a worker rule
+
+- **WHEN** a worker rule identifies TOKEN via entropy or key_value, or OTP via code, code_alpha or reverse
+- **THEN** report permits the weak Finding with a diagnostic, review requires authorization and block prohibits it
+- **AND** a model prediction with the same category does not inherit weak status
+- **AND** an independent block takes precedence over review or report
+
+#### Scenario: Interpret the configured Gitleaks response
+
+- **WHEN** Gitleaks receives additions on stdin
+- **THEN** exit 0 adds no Finding, the configured detection exit 42 blocks the operation and any other exit makes inspection incomplete
+- **AND** allowlists require a supported 8.x version starting at 8.25 and unsupported versions stop inspection
+- **AND** policy inspection reports counts without disclosing custom expressions
