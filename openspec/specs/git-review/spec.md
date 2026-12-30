@@ -8,7 +8,7 @@ Inspect staged and outgoing additions and bind each approval to the reviewed ope
 
 ### Requirement: Review staged content
 
-Git MUST inspect only added and replaced lines from the index or outgoing
+In block mode, Git MUST inspect only added and replaced lines from the index or outgoing
 commits. New content remains subject to hard prohibitions.
 
 #### Scenario: Existing content
@@ -161,7 +161,7 @@ refuse unsafe or invalid stored decisions.
 
 ### Requirement: Expose safe Git inspection and review commands
 
-The CLI MUST distinguish acceptance, a refused operation and incomplete
+In block mode, the CLI MUST distinguish acceptance, a refused operation and incomplete
 inspection, and reveal sensitive content only upon explicit selection.
 
 #### Scenario: Inspect staged additions and outgoing updates

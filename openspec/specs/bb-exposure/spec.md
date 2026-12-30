@@ -235,7 +235,7 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 
 ### Requirement: Review BB false positives
 
-The user MUST be able to override a single inspected submission and suppress or restore a recorded finding.
+The user MUST be able to override a single inspected submission in block mode and suppress or restore a recorded finding.
 
 #### Scenario: User explicitly sends a benign example
 

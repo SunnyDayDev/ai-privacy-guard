@@ -52,12 +52,12 @@ Setup MUST be idempotent and preserve unrelated hooks.
 
 - **WHEN** a managed check accepts the push
 - **THEN** the existing executable POSIX shell hook receives the original arguments and the full Git ref stream exactly once
-- **AND** a failure of either check stops the push
+- **AND** a failure of either check stops the push in block mode and notify preserves the chained hook’s own result
 
 ### Requirement: Respond to agent lifecycle events
 
 Codex and Claude hooks MUST return host-specific JSON for the requested
-event. An empty object indicates a completed check with no Findings.
+event. An empty object indicates a completed check with no Findings. Stop, deny and replacement responses apply only in block mode.
 
 #### Scenario: Inspect the event payload
 
