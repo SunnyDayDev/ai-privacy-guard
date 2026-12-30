@@ -6,7 +6,7 @@ the selected section consumes the target.
 
 ## Decisions
 
-See [architecture](../../../docs/architecture.md) for navigation, project
+See [architecture](../../../../docs/architecture.md) for navigation, project
 validation and model boundaries. Filtering after probing all hosts would
 still access unrelated folders. The server narrows its query first and
 rechecks returned IDs before host calls.
