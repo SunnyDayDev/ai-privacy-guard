@@ -73,7 +73,7 @@ commits. New content remains subject to hard prohibitions.
 - **THEN** the CLI and BB can list and approve or reject the same local request
 - **AND** a retry repeats inspection and consumes approval only for matching content, policy, findings and operation
 - **AND** hard blocks and incomplete scans cannot be approved
-- **AND** no input text or remote URL is stored
+- **AND** no input text or remote URL is stored in review state and only separately enabled vault capture can retain encrypted evidence from inspected additions
 
 #### Scenario: A client restores its temporary index
 
@@ -198,3 +198,21 @@ inspection, and reveal sensitive content only upon explicit selection.
 - **THEN** the CLI returns the path, line, preceding text, matched value and following text without consuming a grant
 - **AND** replacement refs and working tree edits cannot substitute content
 - **AND** a restricted path, ambiguous blob, synthetic hunk gap, blob over 4 MiB or excerpt over 64 KiB prevents disclosure
+
+### Requirement: Isolate Git capture from approval
+
+Enabled vault capture MUST record Git Findings independently of the approval lifecycle in block and notify modes.
+
+#### Scenario: Capture eligible additions
+
+- **WHEN** staged or outgoing inspection produces Findings in an inspected unit
+- **THEN** record the observed Findings once per unit within the Git invocation session using the stage, revision, blob and validated addition coordinates
+- **AND** keep context within contiguous inspected additions and exclude unchanged lines, gaps, paths and remote endpoints
+- **AND** a restricted path alone, post-commit transfer or reveal request creates no evidence and later uninspected additions are never inferred
+
+#### Scenario: Fail or clear independently
+
+- **WHEN** vault capture fails during Git inspection
+- **THEN** show a safe storage warning while preserving the original exit status, review eligibility, chained input and approval consumption
+- **AND** clearing the vault cannot approve, reject or revoke a Git request and `git clear-reviews` cannot remove vault history
+- **AND** a historical Finding grants no access through Git reveal after an approval is consumed or revoked

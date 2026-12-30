@@ -8,7 +8,7 @@ Let reviewers locate, explain and dismiss possible exposures without duplicating
 
 ### Requirement: Separate exposure from prevention
 
-BB MUST identify possible exposures by thread and event without duplicating sensitive text.
+BB MUST identify possible exposures by thread and event without copying evidence into BB state. Original-event reveal scenarios apply to unmigrated sessions. Migrated sessions MUST use protected reader access for every human reveal, including mentions and group actions.
 
 #### Scenario: A tool emits a key
 
@@ -20,9 +20,9 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 
 - **WHEN** a reviewer opens the details of a finding
 - **THEN** the panel shows the source and line with a masked snippet
-- **AND** an explicit reveal uses the original event to show the likely field name and selected context temporarily
+- **AND** before migration an explicit reveal uses the original event to show the likely field name and selected context temporarily
 - **AND** no match text is stored in the report, notification, log or plugin RPC
-- **AND** an unavailable or mismatched event cannot reveal a value
+- **AND** an unavailable or mismatched event cannot supply a value for original-event reveal
 
 #### Scenario: Compare occurrences in the thread review
 
@@ -31,7 +31,7 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** only the code area expands, with compact event links and visibility controls, one heading and one set of group actions
 - **AND** expanding or receiving another occurrence does not read or reveal its text
 - **AND** a reviewer can reveal one snippet or all listed snippets in the expanded group for ten seconds
-- **AND** each numbered snippet highlights the selected occurrence on its full line with up to two lines above and below within the same field
+- **AND** before migration each numbered snippet highlights the selected occurrence on its full line with up to two lines above and below within the same field
 - **AND** hiding, leaving the tab, loss of focus or expiry clears revealed text and late replies cannot restore it
 - **AND** the surrounding text stays out of plugin storage and RPC
 
@@ -80,7 +80,7 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** draft, sent and reply mentions can still resolve the original occurrence after a plugin reload, including links issued before history storage was enabled
 - **AND** the history contains no event text, matched values, comparison tags or decisions
 - **AND** historical occurrences alone never affect counts, dismissals, agent tools or the current review list
-- **AND** only a local reveal reads the original event, and a missing event or a changed identity or invalid range cannot reveal a substitute
+- **AND** for unmigrated display only a local reveal reads the original event, and a missing event or a changed identity or invalid range cannot reveal a substitute
 - **AND** a legacy mention keeps its original archived range if a later match starts at the same byte and ends elsewhere
 - **AND** a failed history write leaves the previous report available and marks inspection incomplete
 - **AND** deleting the source thread removes its history, report and decisions without changing other threads
@@ -89,7 +89,7 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 
 - **WHEN** a finding mention appears in the composer, a sent message or an agent explanation
 - **THEN** the mention includes a small eye control
-- **AND** activating the eye reveals only the current match in place for up to ten seconds without navigating or sending a message
+- **AND** before migration activating the eye reveals only the current match in place for up to ten seconds without navigating or sending a message
 - **AND** the draft, sent text and copied mention retain only the original reference during reveal
 - **AND** no event is read before activation or for stale references
 - **AND** hiding, losing focus or removing the mention discards the reveal and any late result
@@ -178,10 +178,10 @@ BB MUST identify possible exposures by thread and event without duplicating sens
 - **AND** opening the eye keeps the pill, icon and label in place and shows the value beside the eye inside the same pill
 - **AND** copying the revealed mention still copies only the reference
 - **AND** the mention is built from scoped review metadata and never contains the value
-- **AND** the reviewer can reveal the match in place for ten seconds without opening the panel or reading surrounding lines into the chat
+- **AND** before migration the reviewer can reveal the match in place for ten seconds without opening the panel or reading surrounding lines into the chat
 - **AND** a reply can still display and locally reveal its exact original occurrence after the group changes, the review expires or the plugin reloads
 - **AND** display recovery requires the original Privacy Guard fork and a matching UUID in the source report or its history and never renews agent access
-- **AND** only explicit reveal reads the event, and invalid or missing locations show no value
+- **AND** before migration only explicit display reveal reads the event for display, and invalid or missing locations show no value
 - **AND** hiding, loss of focus or expiry clears the value including late results
 - **AND** ordinary dragged mentions use the same masked context tool without authorizing a dismissal
 
@@ -308,3 +308,54 @@ and command-line review requests.
 - **THEN** it returns usage for findings, context and mark-not-secret with exit 0
 - **AND** context requires a UUID and accepts one optional nonnegative decimal offset without leading zeros
 - **AND** missing thread context, invalid arguments or refusal return exit 1 with a safe message and no underlying diagnostics
+
+### Requirement: Transfer ownership of BB history
+
+After explicit vault adoption, BB MUST use the server account's CLI as the sole durable authority for each migrated thread's report, review decisions and occurrence history.
+
+#### Scenario: Import an existing thread
+
+- **WHEN** the owner adopts a thread with existing small or large reports, decisions and historical links
+- **THEN** preserve the authoritative copy, cursor, truncation warnings, inspection failures, grouping generation, one-time receipts, suppression and restore semantics, occurrence UUIDs and legacy references
+- **AND** label imported coordinates metadata-only without inspecting old event contents or inventing evidence
+- **AND** verify the transfer before retiring previous copies and resume failed removal without duplicate import
+- **AND** a newly adopted empty thread starts at the current tip for automatic evidence capture
+
+#### Scenario: Interrupt the transfer
+
+- **WHEN** validation, transfer or verification fails before commitment
+- **THEN** retain the prior state, indicate migration incomplete and allow retry without competing writers
+- **AND** after commitment an unavailable or incompatible CLI cannot cause fallback to stale plugin state, a false empty report or unprotected display
+
+#### Scenario: Audit or rescan an adopted thread
+
+- **WHEN** recorded event inspection finishes detector combination, exceptions and location validation
+- **THEN** submit only the surviving occurrences and their review metadata to the CLI, including suppressed occurrences
+- **AND** a rescan preserves compatible identities, initial recording times and decisions and never silently adds evidence for historical gaps or cleared events
+- **AND** a separately confirmed history capture can populate available older events while audit is enabled
+- **AND** failure to persist a batch leaves the previous committed report available, shows incomplete storage and permits idempotent retry
+
+### Requirement: Respect protected evidence in BB
+
+Every adopted thread MUST separate human access to encrypted evidence from masked agent review and ordinary navigation.
+
+#### Scenario: Open a protected eye
+
+- **WHEN** a reviewer activates an eye on a row, expanded group, draft, sent mention or reply in an adopted session
+- **THEN** request the exact authorized selection on the reader, with only the match for a mention and bounded context for a panel selection
+- **AND** absence of the original event does not prevent an authorized reveal of retained evidence
+- **AND** a metadata-only location, missing reader, cancellation, denial or stale identity shows no plaintext and never falls back to original-event display
+
+#### Scenario: Request agent context
+
+- **WHEN** an agent requests context, listing or dismissal by tool or BB command
+- **THEN** retain existing review grants and masking limits without access to vault decryption or enrollment
+- **AND** absent source events, incomplete neighboring coverage after cleanup and expired grants withhold context even if encrypted evidence exists
+
+#### Scenario: Remove a source or a subset
+
+- **WHEN** the source thread is deleted
+- **THEN** remove only its BB session, including history, decisions, evidence and pending grants, and prevent late audit completion from recreating it
+- **AND** if the vault is unavailable, retain a pending deletion without evidence, deny access through BB and retry when available
+- **AND** archiving preserves the session and neither action deletes separately observed provider sessions
+- **AND** partial vault cleanup invalidates removed references without redirecting them to surviving occurrences and recomputes remaining groups
