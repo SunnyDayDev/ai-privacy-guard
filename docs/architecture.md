@@ -203,6 +203,11 @@ for externally observable changes and exercise failure cases in tests.
 
 ### Codex trust in BB
 
+Agent setup uses the host's optional `statusMessage` for display. The CLI
+recognizes the same registration with or without a label and checks the
+full command and execution options. Adding a name in place preserves the
+position of other handlers. The agent decides if a change requires review.
+
 The CLI checks registration on disk. A separate, user-initiated BB request
 asks the selected host's Codex app-server for `hooks/list` in one canonical
 directory. The server verifies the environment ID, host and path before

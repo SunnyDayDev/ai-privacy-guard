@@ -1574,6 +1574,64 @@ fn notify_git_accepts_review_block_and_failure_without_granting_approval() {
 }
 
 #[test]
+fn agent_labels_upgrade_in_place_and_do_not_identify_commands() {
+    use std::fs;
+    for (scope, claude) in [
+        ("", ".claude/settings.local.json"),
+        ("--global", ".claude/settings.json"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let d = home.path();
+        let invoke = |action: &str| {
+            let mut args = vec![action];
+            if !scope.is_empty() {
+                args.push(scope);
+            }
+            if action == "init" {
+                args.push("codex,claude");
+            }
+            let output = run(d, &args, "");
+            assert!(output.status.success());
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        invoke("init");
+        for (host, file) in [("codex", ".codex/hooks.json"), ("claude", claude)] {
+            let path = d.join(file);
+            let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+            let mut expected = read();
+            for (event, name) in [
+                ("UserPromptSubmit", "Privacy Guard · Checking prompt"),
+                ("PreToolUse", "Privacy Guard · Checking tool input"),
+                ("PostToolUse", "Privacy Guard · Checking tool output"),
+            ] {
+                let groups = expected["hooks"][event].as_array_mut().unwrap();
+                assert_eq!(groups[0]["hooks"][0]["statusMessage"], name);
+                groups.push(json!({"hooks":[{"type":"command","command":"echo unrelated","timeout":20,"statusMessage":name}]}));
+            }
+            expected["hooks"]["PreToolUse"][0]["hooks"][0]["statusMessage"] = json!("My check");
+            let mut legacy = expected.clone();
+            for event in ["UserPromptSubmit", "PostToolUse"] {
+                legacy["hooks"][event][0]["hooks"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("statusMessage");
+            }
+            let bytes = serde_json::to_vec(&legacy).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(invoke("status")[host], "installed");
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            for _ in 0..2 {
+                invoke("init");
+                assert_eq!(read(), expected);
+            }
+            expected["hooks"]["PostToolUse"][0]["hooks"][0]["command"] = json!("echo unrelated");
+            fs::write(&path, expected.to_string()).unwrap();
+            assert_eq!(invoke("status")[host], "missing");
+        }
+    }
+}
+
+#[test]
 fn global_agent_setup_is_explicit_and_never_uses_the_project_directory() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
