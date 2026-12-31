@@ -301,6 +301,13 @@ old keys and ciphertext copies cannot be recalled by revocation.
 Open **Privacy → Context → Finding vault** on the BB server. Verify the
 server vault UUID and recipients before adopting a thread. Other hosts
 have independent vaults. CLI setup alone never adopts any BB thread.
+An adopted thread stays bound to its original vault UUID. Selecting another
+store on the server cannot move ownership or authorize cleanup through
+that thread, even with a valid token from the second store. Return to the
+original selection and refresh to continue. With plaintext selected, the
+panel disables vault actions even before initialization. The standalone
+CLI identifies the selection with `"protection":"plaintext"` in status.
+
 Pausing capture leaves review metadata, including decisions, with its
 existing owner. A normal rescan cannot restore cleared records or fill
 old evidence gaps. **Capture history** requires enabled audit and explicit
@@ -316,8 +323,8 @@ identity and migration phase for routing. Failed writes leave the previous
 snapshot available. After a successful commit, BB verifies the snapshot
 before retiring its previous copies. Refresh and retry interrupted adoption
 with the same CLI and vault. An ownership marker prevents a second writer.
-Deleting a thread queues an offline deletion for retry on refresh or
-within one minute while the plugin runs.
+Deleting a thread queues an offline deletion for retry against its own
+store on refresh or within one minute while the plugin runs.
 
 Before commitment, keep the old state and repair or reinstall the matching
 CLI and plugin. After commitment, pause capture and roll back only to a

@@ -313,15 +313,18 @@ time.sleep(7)
         worker.write_text("#!/bin/sh\ntouch \"$HOME/invoked\"\nexit 1\n")
         worker.chmod(0o700)
         self.config.write_text(f"worker='{worker}'\n")
-        with concurrent.futures.ThreadPoolExecutor(1) as pool:
-            check = pool.submit(self.assert_scan_failed)
-            with server.accept()[0] as client, client.makefile("rb") as stream:
-                client.settimeout(4)
-                self.assertEqual(json.loads(stream.readline())["op"], "open")
-                client.sendall(b'{"state":"error"}\n')
-                self.assertFalse(stream.read(1))
-            check.result(timeout=3)
-        self.assertFalse((self.home / "invoked").exists())
+        for reply in [b'{"state":"error"}', b'{"state":"error","state":"different"}',
+                      b'{"state":"ready","state":"ready"}', b'["different"]']:
+            with self.subTest(reply=reply), concurrent.futures.ThreadPoolExecutor(1) as pool:
+                (self.home / "invoked").unlink(missing_ok=True)
+                check = pool.submit(self.assert_scan_failed)
+                with server.accept()[0] as client, client.makefile("rb") as stream:
+                    client.settimeout(4)
+                    self.assertEqual(json.loads(stream.readline())["op"], "open")
+                    client.sendall(reply + b"\n")
+                    self.assertFalse(stream.read(1))
+                check.result(timeout=3)
+                self.assertFalse((self.home / "invoked").exists())
 
     def test_interactive_deadline_includes_one_shot_after_mismatch(self):
         server = self.listen()

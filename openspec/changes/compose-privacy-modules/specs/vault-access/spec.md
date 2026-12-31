@@ -86,3 +86,13 @@ key still requires enrollment and explicit approval.
 - **WHEN** an implementor runs the published reader checks against a selected CLI and client test adapter
 - **THEN** exercise enrollment, approval and reveal with temporary software keys and synthetic evidence, including rejection of incompatible or corrupted replies
 - **AND** report incompatibility without printing frames, evidence, keys or client diagnostics and without requiring BB, a network connection or biometric hardware
+
+### Requirement: Identify unsupported protection before adoption
+
+The CLI MUST distinguish explicit plaintext selection for clients that require encrypted storage.
+
+#### Scenario: Inspect a plaintext selection
+
+- **WHEN** the owner requests vault status for a selected plaintext store
+- **THEN** report protection plaintext even when unconfigured, with no store creation, and keep encrypted status responses compatible
+- **AND** an initialized plaintext store reports no recipients

@@ -6,7 +6,7 @@ import json
 import os
 
 from persistent import CLIENT, REPLY_LIMIT, SOCKET, STREAM, WIRE_LIMIT
-from protocol import failure, payload, target, validate, verify
+from protocol import decoded, failure, payload, target, validate, verify
 
 
 class Connection:
@@ -54,7 +54,7 @@ class Connection:
         line = await self.proc.stdout.readline()
         if not line.endswith(b"\n") or len(line) > REPLY_LIMIT + 1:
             raise OSError()
-        answer = json.loads(line)
+        answer = decoded(line)
         if answer.get("status") == "error":
             return failure("processing")
         verify(req, answer)
@@ -106,7 +106,7 @@ class Service:
             line = await asyncio.wait_for(reader.readline(), 2)
             if len(line) > 4096:
                 return
-            hello = json.loads(line)
+            hello = decoded(line)
             if hello == {"op": "status"}:
                 answer = dict(state="running" if self.connection.connected else "disconnected")
             elif hello == {"op": "stop"}:
@@ -121,7 +121,7 @@ class Service:
                     return
                 if len(line) > WIRE_LIMIT + 1 or not line.endswith(b"\n"):
                     raise ValueError()
-                answer = await self.submit(json.loads(line))
+                answer = await self.submit(decoded(line))
             else:
                 answer = dict(state="different")
             writer.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")

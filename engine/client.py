@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 from bridge import WIRE_LIMIT
-from protocol import CONTAINER, failure, payload, target, validate, verify
+from protocol import CONTAINER, decoded, failure, payload, target, validate, verify
 
 DEFAULT = os.environ.get("AI_PRIVACY_CONTAINER", "ai-privacy-guard-filter")
 
@@ -46,7 +46,7 @@ def request(req):
         entry = ["privacy-worker"] if name else ["python", "bridge.py"]
         response = subprocess.run([*command, *entry], input=payload(req), env=env,
                                   capture_output=True, timeout=155, check=True).stdout
-    answer = json.loads(response)
+    answer = decoded(response)
     if answer.get("status") == "error" and answer.get("reason") == "limit":
         raise OverflowError()
     verify(req, answer)
@@ -72,7 +72,7 @@ def main():
         return serve(worker, DEFAULT, isolated_target)
     try:
         data = sys.stdin.buffer.read(WIRE_LIMIT + 1)
-        result = safe_request(json.loads(data)) if len(data) <= WIRE_LIMIT else failure("limit")
+        result = safe_request(decoded(data)) if len(data) <= WIRE_LIMIT else failure("limit")
     except Exception:
         result = failure("invalid")
     print(json.dumps(result, ensure_ascii=False))

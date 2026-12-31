@@ -75,6 +75,50 @@ test("CLI owns adopted reports, backfill, cleanup and deletion", async (t) => {
   const after = await read();
   assert.equal(after.issues[0].uuid, old.issues[0].uuid);
   assert.equal(after.issues[0].vault, "metadata");
+  // A real token from a second store must not authorize this thread to
+  // mutate that store, even when it matches the currently selected UUID.
+  const modules = join(home, ".config/ai-privacy-guard/modules.toml");
+  writeFileSync(modules, '[storage]\nstore="second"\n');
+  try {
+    const other = cli(
+      "init",
+      "--public-key",
+      "test.pub",
+      "--confirm",
+      fingerprint,
+    ).id;
+    const run = spawnSync(
+      join(home, ".local/bin/privacy-guard"),
+      ["scan", "--record"],
+      {
+        cwd: home,
+        input: "token=" + marker,
+      },
+    );
+    assert.equal(run.status, 1);
+    const token = cli("clear", "--all").token;
+    await assert.rejects(management("confirm", { vault: other, token }));
+    assert.equal(cli("list").records.length, 1);
+    await assert.rejects(
+      management("preview", { vault: other, scope: { all: true } }),
+    );
+    await assert.rejects(management("adopt", { vault: other }));
+    await assert.rejects(management("backfill", { vault: other }));
+    await assert.rejects(read());
+    writeFileSync(modules, '[storage]\nstore="open"\nprotection="plaintext"\n');
+    for (const initialized of [false, true]) {
+      if (initialized) cli("init", "--plaintext", "--confirm", "open");
+      assert.equal(cli("status").protection, "plaintext");
+      const info = await management("status");
+      assert.equal(info.status, "plaintext");
+      assert.equal(info.id, undefined);
+      await assert.rejects(read());
+    }
+  } finally {
+    unlinkSync(modules);
+  }
+  assert.equal((await management("status")).id, vault);
+  assert.equal((await read()).issues[0].uuid, old.issues[0].uuid);
   await add();
   const live = await read();
   assert.equal(live.issues.length, 2);

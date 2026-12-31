@@ -203,6 +203,10 @@ letters, digits, dots, underscores or hyphens. Limits are 512 items,
 send one item with ID `1`. The typed table format always sends `options`,
 including an empty object. Only legacy calls omit it.
 
+Use UTF-8 JSON with unique field names at every depth. The reference
+client and daemon reject duplicate names even when escaped differently
+or nested inside options. This also applies to handshake messages.
+
 - Require exit code 0, version 1, `engine_version` equal to `1.0.0`,
   `policy_version` of 16 hex digits and `status` equal to `complete`
   for the batch and every item in order. Echo exactly the supplied

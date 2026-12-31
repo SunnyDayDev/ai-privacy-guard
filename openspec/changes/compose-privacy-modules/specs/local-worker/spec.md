@@ -46,3 +46,24 @@ The CLI MUST validate object shape and unique field names throughout a worker re
 - **WHEN** a later valid worker reply presents unique fields in a different order, including within confirmed nested options
 - **THEN** object member order has no effect on coverage or the inspection result
 - **AND** arrays retain their order and an option array in a different order fails confirmation
+
+### Requirement: Decode Worker API v1 messages consistently across host transports
+
+The reference client and daemon MUST accept only UTF-8 JSON with unique decoded object names at every depth, including control messages and objects inside option arrays.
+
+#### Scenario: Reject ambiguous input before forwarding
+
+- **WHEN** a direct client request or daemon batch repeats options, repeats a nested name even through a JSON escape, or uses an encoding other than UTF-8
+- **THEN** the host rejects the request before forwarding it, even when the last value would pass validation
+- **AND** the error has no successful items and discloses neither input nor malformed fields
+
+#### Scenario: Reject an ambiguous handshake
+
+- **WHEN** the daemon receives an invalidly encoded or duplicate-key greeting or the client receives such a handshake reply
+- **THEN** the daemon does not act on an ambiguous operation and the client does not send inspection data or switch to one-shot execution based on an ambiguous state
+
+#### Scenario: Reject ambiguous replies and recover
+
+- **WHEN** a one-shot, streamed or daemon reply repeats any field, including nested confirmed options, or uses an encoding other than UTF-8
+- **THEN** inspection fails without successful items, replay or disclosure of input or provider output, even if the last value confirms the request
+- **AND** the daemon discards an invalid worker stream and a later independent valid request can succeed

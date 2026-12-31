@@ -94,10 +94,22 @@ fn exchange(
     }
 }
 
-fn send(s: &mut UnixStream, cmd: Value, deadline: Instant) -> Result<Value, ()> {
+fn send(s: &mut UnixStream, cmd: Value, deadline: Instant) -> Result<String, ()> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Control {
+        state: String,
+    }
+
     let deadline = deadline.min(Instant::now() + CONTROL);
     let reply = exchange(s, cmd.to_string().as_bytes(), deadline, 4096)?;
-    serde_json::from_slice(&reply).map_err(|_| ())
+    // A JSON map would silently keep the last of two conflicting states.
+    // Derived records also accept positional arrays unless checked here.
+    if reply.trim_ascii_start().first() != Some(&b'{') {
+        return Err(());
+    }
+    let response: Control = serde_json::from_slice(&reply).map_err(|_| ())?;
+    Ok(response.state)
 }
 
 pub fn state() -> &'static str {
@@ -105,8 +117,8 @@ pub fn state() -> &'static str {
     match connect(deadline) {
         Ok(None) => "stopped",
         Ok(Some(mut s)) => match send(&mut s, json!({"op":"status"}), deadline) {
-            Ok(v) if v["state"] == "running" => "running",
-            Ok(v) if v["state"] == "disconnected" => "disconnected",
+            Ok(v) if v == "running" => "running",
+            Ok(v) if v == "disconnected" => "disconnected",
             _ => "unavailable",
         },
         _ => "unavailable",
@@ -116,7 +128,7 @@ pub fn state() -> &'static str {
 pub fn stop() -> Result<(), ()> {
     let deadline = Instant::now() + CONTROL;
     if let Some(mut s) = connect(deadline)?
-        && send(&mut s, json!({"op":"stop"}), deadline)?["state"] != "stopped"
+        && send(&mut s, json!({"op":"stop"}), deadline)? != "stopped"
     {
         return Err(());
     }
@@ -149,9 +161,9 @@ pub fn open(
     };
     let inherited = std::env::var("AI_PRIVACY_CONTAINER").ok();
     let hello = json!({"op":"open","worker":path,"container":inherited});
-    match send(&mut stream, hello, deadline)?["state"].as_str() {
-        Some("different") => Ok(None),
-        Some("ready") => Ok(Some(Session(stream))),
+    match send(&mut stream, hello, deadline)?.as_str() {
+        "different" => Ok(None),
+        "ready" => Ok(Some(Session(stream))),
         _ => Err(()),
     }
 }

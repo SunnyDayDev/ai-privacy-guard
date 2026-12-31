@@ -113,7 +113,8 @@ export async function status() {
   const result = z
     .object({
       version: z.literal(1),
-      status: vaultResult.shape.status,
+      status: z.enum(["enabled", "paused", "unconfigured"]),
+      protection: z.enum(["encrypted", "plaintext"]).optional(),
       id: z.uuid().optional(),
       recipients: vaultResult.shape.recipients,
     })
@@ -124,7 +125,14 @@ export async function status() {
       id: undefined,
       recipients: undefined,
     };
-  const { id, recipients, status } = result.data;
+  const { id, recipients, status, protection } = result.data;
+  if (protection === "plaintext")
+    return {
+      status: "plaintext" as const,
+      id: undefined,
+      recipients: undefined,
+    };
+  if (status === "unconfigured" && (id || recipients)) throw error();
   if (status !== "unconfigured" && (!id || !recipients?.length)) throw error();
   return { id, status, recipients };
 }
@@ -170,11 +178,14 @@ export function bridge(kv: BbPluginApi["storage"]["kv"]) {
       throw error();
     await kv.delete(key(thread));
   }
-  async function retry() {
+  async function retry(selected?: string) {
     for (const k of await kv.list("vault-owner:")) {
       const id = k.slice("vault-owner:".length);
-      if ((await lookup(id))?.phase === "delete")
-        await forget(id).catch(() => {});
+      const marker = await lookup(id);
+      if (marker?.phase !== "delete") continue;
+      selected ??= (await status()).id;
+      if (!selected) return;
+      if (marker.vault === selected) await forget(id).catch(() => {});
     }
   }
   async function get(

@@ -93,6 +93,12 @@ function Controls({ id }: { id: string }) {
               Not configured. Use privacy-guard vault keygen and vault init on
               the server. Keep private keys outside BB.
             </p>
+          ) : data.status === "plaintext" ? (
+            <p>
+              BB requires an encrypted store. Select the original encrypted
+              vault on the server and refresh. Plaintext history is available
+              only through the CLI.
+            </p>
           ) : data.status === "incompatible" ? (
             <p>Incompatible CLI. Update Privacy Guard on the server.</p>
           ) : (

@@ -16,4 +16,5 @@
 - [x] 3.0 Resolve independent review findings on context masking, response validation, concurrent startup, deadlines and archive completeness.
 
 - [x] 3.1 Connect the provider contracts, check combined replacements and failures with synthetic inputs, and link evidence, current gaps and operating instructions.
-- [ ] 3.2 Run strict spec validation, formatting, lint, build and application checks. Review the integrated changes and hand off to the reference sessions.
+- [x] 3.2 Run strict spec validation, formatting, lint, build and application checks. Review the integrated changes and hand off to the reference sessions.
+- [x] 3.3 Verify the reference reviews' findings about BB store ownership and repeated JSON fields at worker boundaries.

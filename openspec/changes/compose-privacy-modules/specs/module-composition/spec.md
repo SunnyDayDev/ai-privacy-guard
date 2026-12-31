@@ -157,6 +157,12 @@ An inspection MUST use only its selected worker and MUST count transport negotia
 - **AND** the same selection applies if the daemon was already running, without stopping or replacing it
 - **AND** an explicit daemon start for a different worker fails and the winning daemon remains usable
 
+#### Scenario: Refuse ambiguous daemon controls
+
+- **WHEN** a CLI control reply is not a single UTF-8 object with exactly one state string, including a duplicate state or an array
+- **THEN** reject it before sending a batch or invoking a one-shot worker
+- **AND** a malformed status reply reports unavailable and a malformed stop acknowledgement fails
+
 #### Scenario: Fail without replay
 
 - **WHEN** the daemon handshake fails or a matching daemon fails after accepting input

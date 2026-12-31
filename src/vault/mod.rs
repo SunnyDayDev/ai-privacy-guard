@@ -252,7 +252,13 @@ fn execute(cmd: Command) -> Result<Value> {
             init(target, Some(&pk))
         }
         Status => match transaction(|s| status(s)) {
-            Err(Unconfigured) => Ok(json!({"status":"unconfigured","version":1})),
+            Err(Unconfigured) => {
+                let mut result = json!({"status":"unconfigured","version":1});
+                if Target::resolve()?.protection() == Protection::Plaintext {
+                    result["protection"] = json!(Protection::Plaintext);
+                }
+                Ok(result)
+            }
             r => r,
         },
         Enable | Disable => transaction(|s| {

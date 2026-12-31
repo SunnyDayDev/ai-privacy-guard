@@ -164,7 +164,13 @@ export const vaultInput = z
   })
   .strict();
 export const vaultResult = z.object({
-  status: z.enum(["enabled", "paused", "unconfigured", "incompatible"]),
+  status: z.enum([
+    "enabled",
+    "paused",
+    "unconfigured",
+    "incompatible",
+    "plaintext",
+  ]),
   id: z.uuid().optional(),
   adopted: z.boolean(),
   pending: z.boolean().optional(),
