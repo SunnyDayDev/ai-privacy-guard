@@ -6,9 +6,11 @@ exposure can require review even when a later send was blocked.
 
 ## Coverage by artifact
 
-The module-composition capability and related [changes](changes/) add
-the following checks to the shipped baseline. See the [provider
-contracts](../contracts/README.md) for conformance commands.
+[Module composition](specs/module-composition/spec.md) covers per-request
+selection and substitution. These checks exercise it across the related
+capabilities. See the [provider contracts](../contracts/README.md) for
+conformance commands and the [archived change](changes/archive/2026-12-31-compose-privacy-modules/proposal.md)
+for scope.
 
 | Boundary | Evidence |
 | --- | --- |

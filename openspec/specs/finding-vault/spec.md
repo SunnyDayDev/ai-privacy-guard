@@ -8,7 +8,7 @@ Let standalone and integrated clients share a machine-local encrypted history an
 
 ### Requirement: Control local capture
 
-The CLI MUST own one opt-in vault per machine and local account, independent of BB, repositories and inspection mode.
+The CLI MUST own one selected opt-in vault per operation on the local account, independent of BB, repositories and inspection mode.
 
 #### Scenario: Install or query before setup
 
@@ -25,7 +25,7 @@ The CLI MUST own one opt-in vault per machine and local account, independent of 
 
 ### Requirement: Record only bounded evidence
 
-Each captured occurrence MUST protect metadata, the exact matched value and limited surrounding context with authenticated encryption at rest, including intermediate durable copies.
+For every store the CLI MUST authenticate metadata, the exact matched value and limited surrounding context. Unless the owner initializes a separate plaintext store, it MUST also encrypt them at rest, including intermediate durable copies.
 
 #### Scenario: Record a valid Finding
 
@@ -34,6 +34,12 @@ Each captured occurrence MUST protect metadata, the exact matched value and limi
 - **AND** retain the value without enclosing assignment quotes and at most 256 UTF-8 bytes before and after it within that field, clipping inward at character boundaries
 - **AND** mask neighboring detected values and repetitions before clipping and omit ambiguous context
 - **AND** a private key header retains only the detected marker with no surrounding text
+
+#### Scenario: Protect neighboring candidates after selection
+
+- **WHEN** a strategy retains a strict subset of the validated Findings during scan with recording
+- **THEN** create records only for the selected Findings and mask context using all detected neighbors including their repeated values
+- **AND** apply the same masking rules to every backend and protection choice
 
 #### Scenario: Reject unsafe evidence
 
@@ -67,7 +73,7 @@ The vault MUST scope records by origin and session, without deriving public iden
 
 ### Requirement: Query and exchange bounded records
 
-The CLI MUST provide metadata-only `vault list` and a version 1 client interface with typed requests, explicit outcomes and bounded pages.
+The CLI MUST provide metadata-only `vault list` and, for encrypted stores, a version 1 client interface with typed requests, explicit outcomes and bounded pages.
 
 #### Scenario: Browse while locked
 
@@ -115,3 +121,53 @@ The owner MUST be able to remove all records, one session or records strictly ol
 - **THEN** delete nothing and permit a fresh preview
 - **AND** after successful deletion, stale writes, legacy imports and automatic replay cannot restore cleared records
 - **AND** future events remain eligible and deliberate reimport of cleared history requires separate confirmation
+
+### Requirement: Select an independent store
+
+The CLI MUST bind the selected store to its account, identifier, storage format, backend, program when applicable and protection. Only personal module settings may select these for a request.
+
+#### Scenario: Omit storage selection
+
+- **WHEN** the selected modules.toml has no storage section or is absent
+- **THEN** use the original encrypted vault and existing keys, format, reader operations and BB protocol unchanged
+- **AND** no named store can select that legacy location
+
+#### Scenario: Configure a new store
+
+- **WHEN** the owner selects a storage table with a store of 1 through 64 lowercase ASCII letters, digits, underscores or hyphens beginning with a letter or digit
+- **THEN** select the account store by that identifier across profiles, defaulting backend to redb and protection to encrypted
+- **AND** support backend program with one absolute executable path of at most 4096 UTF-8 bytes without control characters in program, with either encrypted or explicit plaintext protection on either backend
+- **AND** before explicit initialization report unconfigured without creating storage or keys
+
+#### Scenario: Refuse unsafe settings and mismatched state
+
+- **WHEN** settings include an unknown key, wrong type, unsupported value, unsafe identifier, relative or missing program path for backend program or any program path for redb
+- **THEN** refuse storage without consulting another store
+- **WHEN** the selected directory is unsafe or the existing binding is missing, incompatible, or differs in identity, backend, configured path or protection
+- **THEN** refuse access and reinitialization without opening another database, starting the replacement program or changing the existing store
+
+#### Scenario: Switch and restore
+
+- **WHEN** the owner switches from A to B or invokes both concurrently
+- **THEN** status, recording, lists, continuations, reader state, cleanup confirmations and reset are scoped to the selected store
+- **AND** an empty, paused or unavailable B cannot read, copy, update, re-encrypt or erase A or cause retry there
+- **AND** returning to A restores access to its unchanged history without migration
+
+### Requirement: Exchange transactional storage operations
+
+The CLI MUST accept an independently installed local Storage API v1 program without a rebuild and preserve the same atomic operations, authenticated rows, evidence bounds and reader restrictions as built-in storage.
+
+#### Scenario: Process one ordered transaction
+
+- **WHEN** the CLI uses an external store
+- **THEN** begin an exclusive create or existing-store transaction in a private backend directory and exchange ordered get, put, remove and sorted prefix keys operations on opaque rows with read-your-writes semantics
+- **AND** require exactly one matching version 1 and canonical UUID reply per request, at most 12 MiB per newline-terminated UTF-8 JSON frame, 128 ASCII bytes per key, 8 MiB per decoded row, 256 keys per page and 1,000,000 keys per external enumeration
+- **AND** the backend sees only selected storage operations and rows, including clear rows for intentional plaintext, without reader secrets, account authentication keys or complete inspection envelopes
+- **AND** only a durable atomic commit publishes a write, while abort or disconnect before commit discards it
+
+#### Scenario: Refuse an unavailable or incompatible backend
+
+- **WHEN** program startup, storage or exit fails, an exchange or final exit exceeds five seconds, or a reply has a bad version, identifier, shape, size, order, prefix, encoding or authentication
+- **THEN** fail the vault operation visibly without printing provider output or sensitive data, reporting an empty success or retrying against another store
+- **AND** preserve inspection output and Decision on a missed recording and report the recording failure separately
+- **AND** after loss of a commit acknowledgement report failure and permit a fresh request against the complete committed state without automatic replay
