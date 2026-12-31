@@ -1,5 +1,6 @@
 # AI Privacy Guard
 
+Follow the [architecture requirements](docs/architecture-requirements.md).
 Read [architecture](docs/architecture.md) and the [behavior index](openspec/README.md).
 Read the affected specs and check active changes before editing behavior.
 Use English in the repository. Keep the public CLI usable without BB.

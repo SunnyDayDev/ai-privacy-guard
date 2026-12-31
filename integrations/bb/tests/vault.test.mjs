@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { home, rescanAndWait } from "./plugin-home.mjs";
@@ -51,14 +51,14 @@ test("CLI owns adopted reports, backfill, cleanup and deletion", async (t) => {
     harness.callRpc("vault", { id, action, vault, ...extra });
   const read = () => harness.callRpc("report", { id });
   const marker = crypto.randomUUID().replaceAll("-", "");
-  async function add() {
+  async function add(suffix = "") {
     const seq = events.length + 1;
     events.push({
       seq,
       threadId: id,
       type: "item/completed",
       id: "e" + seq,
-      data: { result: "token=" + marker },
+      data: { result: "token=" + marker + suffix },
     });
     const r = await harness.emitThreadEvent("experimental_thread.events", {
       thread: { id },
@@ -75,6 +75,50 @@ test("CLI owns adopted reports, backfill, cleanup and deletion", async (t) => {
   const after = await read();
   assert.equal(after.issues[0].uuid, old.issues[0].uuid);
   assert.equal(after.issues[0].vault, "metadata");
+  // A real token from a second store must not authorize this thread to
+  // mutate that store, even when it matches the currently selected UUID.
+  const modules = join(home, ".config/ai-privacy-guard/modules.toml");
+  writeFileSync(modules, '[storage]\nstore="second"\n');
+  try {
+    const other = cli(
+      "init",
+      "--public-key",
+      "test.pub",
+      "--confirm",
+      fingerprint,
+    ).id;
+    const run = spawnSync(
+      join(home, ".local/bin/privacy-guard"),
+      ["scan", "--record"],
+      {
+        cwd: home,
+        input: "token=" + marker,
+      },
+    );
+    assert.equal(run.status, 1);
+    const token = cli("clear", "--all").token;
+    await assert.rejects(management("confirm", { vault: other, token }));
+    assert.equal(cli("list").records.length, 1);
+    await assert.rejects(
+      management("preview", { vault: other, scope: { all: true } }),
+    );
+    await assert.rejects(management("adopt", { vault: other }));
+    await assert.rejects(management("backfill", { vault: other }));
+    await assert.rejects(read());
+    writeFileSync(modules, '[storage]\nstore="open"\nprotection="plaintext"\n');
+    for (const initialized of [false, true]) {
+      if (initialized) cli("init", "--plaintext", "--confirm", "open");
+      assert.equal(cli("status").protection, "plaintext");
+      const info = await management("status");
+      assert.equal(info.status, "plaintext");
+      assert.equal(info.id, undefined);
+      await assert.rejects(read());
+    }
+  } finally {
+    unlinkSync(modules);
+  }
+  assert.equal((await management("status")).id, vault);
+  assert.equal((await read()).issues[0].uuid, old.issues[0].uuid);
   await add();
   const live = await read();
   assert.equal(live.issues.length, 2);
@@ -167,6 +211,27 @@ test("CLI owns adopted reports, backfill, cleanup and deletion", async (t) => {
       tool_response: { result: "token=" + marker },
     }),
   );
+  // A narrower strategy cannot also supply complete masking coordinates.
+  const strategy = join(home, "selection");
+  const config = join(home, ".config/ai-privacy-guard/modules.toml");
+  writeFileSync(
+    strategy,
+    `#!/bin/sh
+cat >/dev/null
+echo '{"version":1,"indexes":[0]}'
+`,
+    { mode: 0o700 },
+  );
+  writeFileSync(config, `[inspection]\nstrategy=${JSON.stringify(strategy)}\n`);
+  try {
+    await add("\npassword=" + crypto.randomUUID().replaceAll("-", ""));
+    const report = await read();
+    assert.equal(report.issues.length, 2);
+    assert.equal(report.issues.at(-1).vault, "sealed");
+    assert.ok(report.withheld?.includes(events.length));
+  } finally {
+    unlinkSync(config);
+  }
   await harness.emitThreadEvent("thread.deleted", { thread: { id } });
   const retained = cli("list").records;
   assert.equal(retained.length, 1);

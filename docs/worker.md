@@ -2,8 +2,10 @@
 
 Privacy Guard can invoke a local executable or a Docker worker. Both
 receive Worker API v1. The reference worker can call an in-process Python
-adapter or a separate model over a private Unix socket. Neither BB nor a
-cloud service is required. Only inspect synthetic input during setup.
+adapter, a Unix socket service or an owner-selected executable speaking
+Model API v1. The default Docker deployment remains offline. A bridge
+can send data to another location only if you install and select one that
+does so. Only inspect synthetic input during setup.
 
 ## Select a worker
 
@@ -41,6 +43,82 @@ the account's privileges. It must read one JSON request from stdin,
 write one JSON response to stdout and exit. It owns its isolation,
 logging and network policy. A CLI that expects a different format needs
 a wrapper. See [the executable example](../examples/local-model/README.md).
+
+## Route a model independently
+
+Keep the reference worker when you want to change inference alone. Use
+the worker source package or this checkout with Python 3.11+ on Linux or
+macOS. A trusted launcher can run one batch outside Docker with
+
+```sh
+#!/bin/sh
+exec /absolute/path/to/python3 /absolute/path/to/engine/worker.py --stdio --routes /absolute/path/to/routes.json
+```
+
+Make this launcher executable and choose its absolute path as the
+personal `[worker].program`. Set `model` to an entry in the file. A
+program here is a **worker**. A program inside the routes file is a
+**model**. The latter sees one item at a time and returns predictions.
+The [offline walkthrough](../examples/model-transport/README.md) creates
+a disposable launcher and exercises both contracts.
+
+```json
+{
+  "version": 1,
+  "models": {
+    "local-demo": {"program": "/absolute/path/to/predict.py"},
+    "inventory-v1": {"socket": "/absolute/path/to/service.sock"}
+  }
+}
+```
+
+Use a regular UTF-8 JSON file of at most 16 KiB, with exactly these
+top-level fields, integer version 1 and at least one model. Each name
+maps to exactly one absolute socket or executable path. Duplicate keys,
+a symlink at the file path, invalid names and unknown fields fail startup.
+Keep the launcher, routes, interpreter, executable search path, sockets
+and their parent directories under trusted control outside projects.
+Never derive paths, credentials or destinations from an inspected item,
+repository or model option.
+
+The worker reads this complete table once at startup. Unlisted names
+fail, including an omitted selector if `privacy-guard-openai` is absent.
+Without `--routes` the default stays `/models/<name>/model.sock`. With
+or without a route file, omitting `--stdio` starts the existing private
+container socket service. For example, an isolated worker can reach an
+owner-managed service on a mounted Unix socket. Keep Docker networking
+and logging disabled. An external socket peer can still forward text.
+
+One selection covers a whole batch. A resident worker processes batches
+serially and can switch names between batches. Restart it to reload the
+table. Separate one-shot launches can run concurrently with different
+tables. Paths do not pin file contents. The CLI binds Git approvals to
+the selected worker and options and cannot see changes behind those
+paths. Change the worker path or model ID when changing semantics.
+
+### Executable bridge
+
+The reference worker invokes the absolute model executable directly with
+no arguments from `/`, inheriting only `HOME` and `PATH` when present.
+For each item it writes a [Model API v1](#model-api-v1) request to stdin
+and closes it. Return exactly one UTF-8 JSON object on stdout, close
+stdout and exit 0. Both directions are limited to 4 MiB each. Stderr is
+discarded. The five-second budget per program covers pipe I/O and exit.
+Keep remote timeouts shorter. The caller can impose a shorter deadline on
+the entire batch. The worker kills the program's process group on a stuck
+exchange. An unavailable target, failed exit, incompatible reply or
+timeout fails the batch with no partial result, retry or substitute.
+Repair the selected provider before submitting a fresh request.
+
+**The chosen model receives the entire original item** and
+model options before masking. The bridge controls any remote endpoint,
+authentication, encryption, retention and logging. Use an authenticated
+destination pinned by the owner and obtain credentials outside the
+request and arguments. Run a trusted bridge only. Pipe limits do not
+sandbox the program, authenticate weights, bound its own memory or cancel
+remote work. A disconnected client, terminated worker or detached process
+can leave work running. No network bridge or remote service is enabled
+or provisioned here.
 
 ## Start the reference containers
 
@@ -103,6 +181,13 @@ Worker health alone does not establish that any particular model is ready.
 
 ## Worker API v1
 
+The [worker contract and reusable checks](../contracts/worker/README.md)
+cover independent programs. `worker.py --stdio` reads one request through
+EOF and writes one reply with the same 64 MiB ceiling as the socket
+service. Exit 0 indicates success. A rejected request exits 1 with
+status `error` and no successful items. The CLI has a smaller response
+limit.
+
 The following request is for the host client. It consumes `container`
 before forwarding the rest to the worker. Programs receive the same JSON
 without `container`. The executable path never appears in the payload.
@@ -117,6 +202,10 @@ letters, digits, dots, underscores or hyphens. Limits are 512 items,
 512 KiB of original UTF-8 in total and 4 MiB of request JSON. CLI scans
 send one item with ID `1`. The typed table format always sends `options`,
 including an empty object. Only legacy calls omit it.
+
+Use UTF-8 JSON with unique field names at every depth. The reference
+client and daemon reject duplicate names even when escaped differently
+or nested inside options. This also applies to handshake messages.
 
 - Require exit code 0, version 1, `engine_version` equal to `1.0.0`,
   `policy_version` of 16 hex digits and `status` equal to `complete`
@@ -185,11 +274,14 @@ to obtain `redacted_text` from worker findings alone.
 
 The reference worker consumes `options.model` (default
 `privacy-guard-openai`) and sends one request per item to the selected
-socket. All other options reach the adapter unchanged. The model name
+destination. All other options reach the adapter unchanged. The model name
 starts with an ASCII letter or digit and contains up to 40 ASCII letters,
 digits, dots, underscores or hyphens. No configuration string is imported
-as code. Both ends send one UTF-8 JSON object and signal EOF by closing
-the write half of the connection.
+as code. Each direction carries one UTF-8 JSON object through EOF.
+Socket peers close their write half. Socket requests are limited to
+4 MiB and replies to 64 MiB. The [executable bridge](#executable-bridge)
+has a smaller reply limit. See the [provider contract and reusable
+checks](../contracts/model/README.md).
 
 ```json
 {"version":1,"model":"local-demo","profile":"context","options":{"case_sensitive":false},"text":"Я demo_value"}
@@ -198,6 +290,15 @@ the write half of the connection.
 ```json
 {"version":1,"model":"local-demo","status":"complete","options":{"case_sensitive":false},"spans":[[3,13,"SECRET"]]}
 ```
+
+Use exactly the fields shown. A request requires integer version 1, an
+inference profile (`context`, `mail` or `git`), at most 512 KiB of text
+and at most 16 KiB of encoded options. A complete reply confirms the
+model name and the exact options, including types. It provides at most
+16,000 predictions before filtering duplicates. Send an empty array
+only after successful inspection. A model Finding's rule ID is
+`<name>.<lowercase category>`, retaining `opf` as the prefix for
+`privacy-guard-openai`.
 
 Each prediction is a half-open **byte** interval and category. Only the
 internal Python adapter uses **character** indices. The reference worker
@@ -240,6 +341,34 @@ requests. Context and mask have priority over mail, then Git. A running request
 finishes first. A timeout, full queue or interrupted transaction produces
 a failure. No caller retries a submitted payload. Status reports the
 bridge connection and does not probe model readiness.
+
+Profiles share one daemon per account. Before sending a batch, the CLI
+checks the selected worker path and launch container with that daemon.
+If another profile wins startup or already owns the socket and reports
+a mismatch, the CLI sends it no batch. It invokes the selected worker once
+through stdin instead. An explicit `daemon start` reports a mismatch with
+exit 2 and leaves the running daemon alone. A failed handshake or exchange
+fails the worker pass.
+
+An [interactive strategy](strategies.md#cli-strategy-v1) gives an isolated
+model pass two seconds in total. Startup, connection, handshake, writes,
+queueing and the complete reply share that time. A one-shot invocation
+after a mismatch gets only the remaining time. On timeout, an explicit
+rules fallback can return `rules_fallback` with the rules Decision.
+Otherwise the inspection is incomplete. BB's 3.2-second limit covers the
+whole command, so slow configuration, rules or strategy programs can still
+prevent a reply. Work already submitted can continue after a client timeout.
+
+For regular scans the CLI allows up to five seconds for daemon startup,
+then six seconds for a context or mask exchange, or 170 seconds for Git.
+Control messages and socket writes have a shorter one-second limit.
+Run the [synthetic daemon tests](../tests/test_daemon.py) from a checkout
+against a compatible CLI with disposable homes and a simulated Docker
+executable.
+
+```sh
+APG_DAEMON_CLI="$PWD/target/debug/privacy-guard" python3 -m unittest discover -s tests -p test_daemon.py
+```
 
 ## Images and evaluation
 

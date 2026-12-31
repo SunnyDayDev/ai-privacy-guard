@@ -1,14 +1,19 @@
+import asyncio
+import io
+import os
 import sys
+import tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 import json
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from client import safe_request
+from client import main, safe_request
 from detect import process
-from protocol import MAX_BYTES, verify, render
+from protocol import MAX_BYTES, decoded, encoded, render, verify, verify_batch
+from service import Connection, Service
 
 
 class EmptyModel:
@@ -22,7 +27,137 @@ def request(*texts, mode="redact", profile="mail"):
                 items=[dict(id=str(n), text=s) for n, s in enumerate(texts)])
 
 
+class Wire(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.req = dict(request("Я canary", mode="scan"), options={"rules": [{"enabled": True}]})
+        self.answer = process(self.req, EmptyModel())
+
+    def malformed(self, message):
+        line = encoded(message) + b"\n"
+        # A permissive decoder would retain the expected value in both cases.
+        yield line.replace(b'"options":', b'"options":"canary","options":')
+        yield line.replace(b'"enabled":', br'"en\u0061bled":false,"enabled":')
+        yield line.decode().encode("utf-16-be")
+        yield b"\xff" + line
+
+    def assert_failure(self, result):
+        self.assertEqual(result.get("status"), "error")
+        self.assertEqual(result["items"], [])
+        self.assertFalse(b"canary" in encoded(result))
+
+    def test_client_rejects_bad_input_before_forwarding(self):
+        def direct(raw, expected):
+            with (patch("sys.stdin", io.TextIOWrapper(io.BytesIO(raw))),
+                  patch("sys.stdout", new_callable=io.StringIO) as output,
+                  patch("sys.stderr", new_callable=io.StringIO) as diagnostics):
+                self.assertEqual(main(), expected)
+                self.assertFalse(diagnostics.getvalue())
+                return decoded(output.getvalue().encode())
+
+        with (patch.dict(os.environ, {"AI_PRIVACY_SERVE_WORKER": ""}),
+              patch("persistent.shared_request", return_value=encoded(self.answer)) as send):
+            for i, raw in enumerate(self.malformed(self.req)):
+                with self.subTest(case=i):
+                    self.assert_failure(direct(raw, 1))
+            self.assertEqual(send.call_count, 0)
+            self.assertEqual(direct(encoded(self.req), 0), self.answer)
+
+    def test_client_rejects_bad_replies_and_recovers(self):
+        with (patch("persistent.shared_request") as shared,
+              patch("client.isolated_target", return_value=(["worker"], {})),
+              patch("client.subprocess.run") as run):
+            for daemon in (False, True):
+                for i, raw in enumerate(self.malformed(self.answer)):
+                    with self.subTest(daemon=daemon, case=i):
+                        shared.return_value = raw if daemon else None
+                        run.return_value.stdout = raw
+                        self.assert_failure(safe_request(self.req))
+                shared.return_value = encoded(self.answer) if daemon else None
+                run.return_value.stdout = encoded(self.answer)
+                self.assertEqual(safe_request(self.req), self.answer)
+
+    async def test_daemon_rejects_bad_greetings_and_batches_before_queueing(self):
+        service = Service("worker", "container", Connection(None))
+        service.submit = AsyncMock(return_value=self.answer)
+        hello = encoded(service.client) + b"\n"
+
+        async def submit(data):
+            reader = asyncio.StreamReader()
+            reader.feed_data(data)
+            reader.feed_eof()
+            output = bytearray()
+            await service.handle(reader, Mock(write=output.extend, drain=AsyncMock()))
+            return decoded(output.splitlines()[-1])
+
+        for raw in (b'{"op":"canary","op":"status"}\n', '{"op":"status"}\n'.encode("utf-16-be")):
+            with self.subTest(greeting=True):
+                self.assert_failure(await submit(raw))
+        for i, raw in enumerate(self.malformed(self.req)):
+            with self.subTest(case=i):
+                self.assert_failure(await submit(hello + raw))
+        self.assertEqual(service.submit.call_count, 0)
+        self.assertEqual(await submit(hello + encoded(self.req) + b"\n"), self.answer)
+
+    async def test_invalid_stream_reply_disconnects_before_next_exchange(self):
+        service = Service("worker", "container", Connection(None))
+
+        async def exchange(line):
+            proc = Mock(returncode=None, wait=AsyncMock())
+            proc.stdin.drain = AsyncMock()
+            proc.stdout.readline = AsyncMock(return_value=line)
+            service.connection.proc = proc
+            result = asyncio.get_running_loop().create_future()
+            await service.process_one((0, 0, self.req, result))
+            self.assertEqual(proc.stdin.write.call_count, 1)
+            return result.result()
+
+        for i, raw in enumerate(self.malformed(self.answer)):
+            with self.subTest(case=i):
+                self.assert_failure(await exchange(raw))
+                self.assertFalse(service.connection.connected)
+        self.assertEqual(await exchange(encoded(self.answer) + b"\n"), self.answer)
+
+    async def test_client_rejects_ambiguous_daemon_state_without_sending_or_switching(self):
+        sent = asyncio.Queue()
+
+        async def peer(reader, writer):
+            await reader.readline()
+            writer.write(state)
+            data = await reader.readline()
+            sent.put_nowait(bool(data))
+            if data:
+                writer.write(encoded(self.answer) + b"\n")
+            writer.close()
+
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = Path(directory) / "guard.sock"
+            async with await asyncio.start_unix_server(peer, path=path):
+                path.chmod(0o600)
+                with patch("persistent.SOCKET", path), patch("client.isolated_target") as one_shot:
+                    for state in (b'{"state":"canary","state":"ready"}\n',
+                                  b'{"state":"ready","state":"different"}\n',
+                                  '{"state":"ready"}\n'.encode("utf-16-be")):
+                        result = await asyncio.to_thread(safe_request, self.req)
+                        submitted = await asyncio.wait_for(sent.get(), 2)
+                        with self.subTest(handshake=True):
+                            self.assert_failure(result)
+                            self.assertFalse(submitted)
+                    self.assertEqual(one_shot.call_count, 0)
+                    state = b'{"state":"ready"}\n'
+                    self.assertEqual(await asyncio.to_thread(safe_request, self.req), self.answer)
+
+
 class Contract(unittest.TestCase):
+    def test_program_can_have_its_own_policy_but_docker_still_pins_the_revision(self):
+        req = request("hello")
+        revision = "1234567890ABCDEF"
+        result = dict(process(req, EmptyModel()), policy_version=revision)
+        verify_batch(req, result, revision)
+        with self.assertRaises(ValueError):
+            verify(req, result)
+        with self.assertRaises(ValueError):
+            verify_batch(req, dict(result, policy_version="invalid"), "invalid")
+
     def test_mask_profile_preserves_categories_from_one_context_adapter(self):
         calls = []
 
@@ -184,7 +319,7 @@ class Contract(unittest.TestCase):
                 yield 0, len(text), "PERSON"
         req = request("Иван")
         self.assertEqual(process(req, Person())["items"][0]["redacted_text"], "Иван")
-        with patch("detect.policy", return_value=({"mail":{"PERSON":True}}, "v")):
+        with patch("worker.policy", return_value=({"mail":{"PERSON":True}}, "v")):
             self.assertEqual(process(req, Person())["items"][0]["redacted_text"], "[PERSON]")
 
 

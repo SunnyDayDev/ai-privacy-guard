@@ -6,6 +6,7 @@ import socket
 import stat
 
 from bridge import WIRE_LIMIT
+from protocol import decoded
 
 REPLY_LIMIT = 16 * WIRE_LIMIT
 SOCKET = Path.home() / ".config/ai-privacy-guard/run/guard.sock"
@@ -50,7 +51,7 @@ def shared_request(payload, container):
         with channel.makefile("rb") as stream:
             hello = dict(op="open", client=CLIENT, container=container)
             channel.sendall(json.dumps(hello).encode() + b"\n")
-            state = json.loads(stream.readline(4096))["state"]
+            state = decoded(stream.readline(4096))["state"]
             if state == "different":
                 return None
             if state != "ready":

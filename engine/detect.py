@@ -2,9 +2,7 @@
 import math
 import re
 from collections import Counter
-from adapters import ModelAdapter
-from model_api import Remote, offsets as byte_offsets
-from protocol import VERSION, policy, render, validate, validate_span
+from protocol import offsets as byte_offsets
 
 # Group 1 captures the value when the context should stay visible.
 RULES = {
@@ -49,7 +47,7 @@ def rules(text):
             yield *hit.span(), "TOKEN", "entropy"
 
 
-def detect(text, model: ModelAdapter, options, model_options, profile):
+def detect(text, predictions, options, profile, prefix):
     offsets = byte_offsets(text)
     hits = set()
 
@@ -63,18 +61,13 @@ def detect(text, model: ModelAdapter, options, model_options, profile):
         index = [i for i, c in enumerate(text) if not INVISIBLE.match(c)]
         for a, b, label, name in rules("".join(text[i] for i in index)):
             add(index[a], index[b-1]+1, label, name, "rule")
-    # All selected models support context inference. Masking keeps every
-    # prediction even when scan heuristics would suppress a date or order.
+    # Masking keeps even dates and account numbers omitted during inspection.
     masking = profile == "mask"
-    inference = "context" if masking else profile
     orders = [] if masking else [m.span() for m in ORDER.finditer(text)]
     expanded = None
-    prefix = "opf" if model.engine == "privacy-guard-openai" else model.engine
-    for a, b, label in model.spans(text, model_options, profile=inference):
-        validate_span(a, b, label, len(text))
+    for a, b, label in predictions:
         if label == "ACCOUNT_NUMBER" and any(l <= a and b <= r for l, r in orders):
             continue
-        # OPF also marks ordinary schedules and amounts as private dates in Russian.
         if not masking and label == "PRIVATE_DATE" and not PRIVATE.search(text[max(0, a-60):b+40]):
             continue
         if label == "SECRET":
@@ -93,26 +86,7 @@ def detect(text, model: ModelAdapter, options, model_options, profile):
             for a, b, cat, name, source in sorted(hits)]
 
 
-def process(req, model: ModelAdapter | None = None):
-    validate(req)
-    options = req.get("options", {}).copy()
-    name = options.pop("model", model.engine if model else "privacy-guard-openai")
-    if model is None:
-        model = Remote(name)
-    if name != model.engine:
-        raise ValueError()
-    settings, revision = policy()
-    profile = req["profile"]
-    enabled = {} if profile == "mask" else settings[profile]
-    output = []
-    for item in req["items"]:
-        text = item["text"]
-        hits = detect(text, model, enabled, options, profile)
-        row = dict(id=item["id"], status="complete", findings=hits)
-        if req["mode"] == "redact":
-            row["redacted_text"] = render(text, hits, profile=profile)
-        output.append(row)
-    answer = dict(version=1, engine_version=VERSION, policy_version=revision, status="complete", items=output)
-    if "options" in req:
-        answer["options"] = req["options"]
-    return answer
+def process(req, model=None):
+    """Compatibility entry point for existing inline workers."""
+    from worker import process as inspect_batch
+    return inspect_batch(req, model)

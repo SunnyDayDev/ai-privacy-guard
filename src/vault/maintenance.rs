@@ -68,7 +68,7 @@ impl Clear {
             let record = find(s, key[2..].parse().map_err(|_| Invalid)?)?;
             if scope.matches(record.session, record.recorded) {
                 if record.evidence {
-                    record.sealed(s)?;
+                    record.check_evidence(s)?;
                 }
                 ids.insert(record.id);
                 sessions.insert(record.session);

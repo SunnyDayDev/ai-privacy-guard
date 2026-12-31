@@ -1,0 +1,16 @@
+version = "0.1.0"
+provides = { apple-reader = 1 }
+requires = { reader = 1 }
+optional = {}
+sources = [
+  "integrations/apple/App/PrivacyReader.swift",
+  "integrations/apple/Package.resolved",
+  "integrations/apple/Package.swift",
+  "integrations/apple/Sources/Reader/Device.swift",
+  "integrations/apple/Sources/Reader/ReaderView.swift",
+  "integrations/apple/Sources/Reader/SSH.swift",
+  "integrations/apple/Sources/Reader/VaultReader.swift",
+  "integrations/apple/Tests/ReaderTests/Interop.swift",
+  "integrations/apple/Verification/Check.swift",
+  "integrations/apple/project.yml",
+]

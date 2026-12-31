@@ -5,6 +5,10 @@ boolean option. It runs both as a standalone worker and as a separate model
 behind the reference worker. It needs no weights or third-party packages.
 Do not use the example to protect real data.
 
+The [independent executable example](../model-transport/README.md) implements
+the same predictions without importing the engine. Use it to compare
+the three deployment options and run the public provider checks.
+
 ## Try a local program
 
 Run from the repository root with Python 3.11+ and a release CLI from

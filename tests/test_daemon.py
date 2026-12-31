@@ -4,6 +4,7 @@ import concurrent.futures
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / "target/debug/privacy-guard"
+CLI = Path(os.environ.get("APG_DAEMON_CLI", ROOT / "target/debug/privacy-guard")).resolve()
 WORKER = ROOT / "bin/privacy-filter"
 sys.path.insert(0, str(ROOT / "engine"))
 from service import Service
@@ -52,6 +53,9 @@ class Model:
 
 def exchange(data):
     from detect import process
+    if (Path.home()/'slow').exists():
+        import time
+        time.sleep(1.8 if data == b'ping' else 4.5)
     if data == b'ping':
         return b'ready'
     if (Path.home()/'pause').exists():
@@ -74,13 +78,14 @@ def exchange(data):
 """
 
 
-@unittest.skipUnless(CLI.exists(), "build the CLI with cargo test first")
+@unittest.skipUnless(CLI.exists() or "APG_DAEMON_CLI" in os.environ,
+                     "build the CLI or set APG_DAEMON_CLI")
 class Daemon(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(tmp.cleanup)
         home = self.home = Path(tmp.name).resolve()
-        self.env = dict(os.environ, HOME=str(home), PATH=f"{home}:{os.environ['PATH']}",
+        self.env = dict(HOME=str(home), PATH=f"{home}:{os.environ['PATH']}",
                         UNRELATED_TEST_VARIABLE="ignored", AI_PRIVACY_CONTAINER="test")
         (home / ".local/bin").mkdir(parents=True)
         (home / ".local/bin/privacy-filter").symlink_to(WORKER)
@@ -185,6 +190,166 @@ print(json.dumps(dict(version=1, engine_version="1.0.0", policy_version="0"*16,
         self.assertEqual(self.state(), "stopped")
         self.scan()
         self.assertEqual(self.state(), "running")
+
+    def test_profiles_race_for_daemon(self):
+        names = ("first", "second")
+        for name in names:
+            profile = self.config.parent / "profiles" / name
+            profile.mkdir(parents=True)
+            worker = self.home / name
+            (profile / "config.toml").write_text(f"daemon=true\nworker='{worker}'\n")
+            worker.write_text("""#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+home = Path.home()
+name = Path(sys.argv[0]).name
+if 'AI_PRIVACY_SERVE_WORKER' in os.environ:
+    # Neither client can win the real startup lock until both tried to start.
+    (home / ('starting-' + name)).touch()
+    until = time.monotonic() + 3
+    while not all((home / ('starting-' + n)).exists() for n in ('first', 'second')):
+        if time.monotonic() >= until:
+            sys.exit(1)
+        time.sleep(0.01)
+    os.execl(home / '.local/bin/privacy-filter', 'privacy-filter')
+assert json.load(sys.stdin)['profile'] == 'context'
+with (home / 'one-shot').open('a') as calls:
+    print(name, file=calls)
+print(json.dumps(dict(version=1, engine_version='1.0.0', policy_version='0'*16,
+    status='complete', items=[dict(id='1', status='complete', findings=[])])))
+""")
+            worker.chmod(0o700)
+
+        def scan(name):
+            return self.command("--profile", name, "scan", "--detector", "model",
+                                check=False).returncode
+
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(scan, names)), [0, 0])
+        calls = self.home / "one-shot"
+        loser, = calls.read_text().splitlines()
+        winner, = set(names) - {loser}
+        self.assertEqual(self.command("--profile", loser, "daemon", "start",
+                                      check=False).returncode, 2)
+        self.assertEqual(scan(loser), 0)
+        self.assertEqual(scan(winner), 0)
+        self.assertEqual((self.home / "connections").read_text().splitlines(), ["opened"])
+        (self.home / "disconnect").touch()
+        self.assertEqual(scan(winner), 2)
+        self.assertEqual(calls.read_text().splitlines(), [loser, loser])
+        (self.home / "disconnect").unlink()
+        self.assertEqual(scan(winner), 0)
+
+    def interactive(self, fallback="rules"):
+        request = dict(version=1, text="token=" + "SyntheticCanary", mode="model", interactive=True,
+                       fallback=fallback)
+        start = time.monotonic()
+        result = subprocess.run([CLI, "strategy"], input=json.dumps(request).encode(),
+                                env=self.env, cwd=self.home, capture_output=True, timeout=8)
+        elapsed = time.monotonic() - start
+        self.assertGreater(elapsed, 1.7)
+        self.assertLess(elapsed, 3.2)
+        self.assertFalse(b"SyntheticCanary" in result.stdout + result.stderr)
+        if fallback == "rules":
+            self.assertEqual(result.returncode, 0)
+            reply = json.loads(result.stdout)
+            self.assertEqual((reply["status"], reply["coverage"]), ("complete", "rules_fallback"))
+            self.assertEqual(reply["decision"], "review")
+        else:
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+
+    def test_interactive_deadline_includes_startup(self):
+        worker = self.home / "slow-start"
+        worker.write_text("""#!/usr/bin/env python3
+import os, time
+from pathlib import Path
+assert 'AI_PRIVACY_SERVE_WORKER' in os.environ
+(Path.home() / 'starting').touch()
+time.sleep(7)
+""")
+        worker.chmod(0o700)
+        self.config.write_text(f"daemon=true\nworker='{worker}'\n")
+        self.interactive()
+        self.assertTrue((self.home / "starting").exists())
+        self.assertEqual(self.state(), "stopped")
+
+    def test_regular_scan_preserves_exchange_budget_after_startup(self):
+        self.config.write_text("daemon=true\n")
+        (self.home / "slow").touch()
+        self.scan()
+        self.assertEqual(self.state(), "running")
+
+    def listen(self):
+        run = self.config.parent / "run"
+        run.mkdir(mode=0o700)
+        path = run / "guard.sock"
+        server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(server.close)
+        server.settimeout(4)
+        server.bind(str(path))
+        path.chmod(0o600)
+        server.listen()
+        return server
+
+    def test_partial_replies_cannot_extend_interactive_deadline(self):
+        server = self.listen()
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            check = pool.submit(self.interactive, "stop")
+            with server.accept()[0] as client, client.makefile("rb") as stream:
+                client.settimeout(4)
+                self.assertEqual(json.loads(stream.readline())["op"], "open")
+                client.sendall(b'{"state":"ready"}\n')
+                self.assertTrue(stream.readline())
+                for _ in range(2):
+                    time.sleep(0.8)
+                    client.sendall(b" ")
+                check.result(timeout=3)
+            self.assertFalse((self.home / "connections").exists())
+
+    def test_failed_handshake_never_submits_or_invokes_one_shot(self):
+        server = self.listen()
+        worker = self.home / "one-shot"
+        worker.write_text("#!/bin/sh\ntouch \"$HOME/invoked\"\nexit 1\n")
+        worker.chmod(0o700)
+        self.config.write_text(f"worker='{worker}'\n")
+        for reply in [b'{"state":"error"}', b'{"state":"error","state":"different"}',
+                      b'{"state":"ready","state":"ready"}', b'["different"]']:
+            with self.subTest(reply=reply), concurrent.futures.ThreadPoolExecutor(1) as pool:
+                (self.home / "invoked").unlink(missing_ok=True)
+                check = pool.submit(self.assert_scan_failed)
+                with server.accept()[0] as client, client.makefile("rb") as stream:
+                    client.settimeout(4)
+                    self.assertEqual(json.loads(stream.readline())["op"], "open")
+                    client.sendall(reply + b"\n")
+                    self.assertFalse(stream.read(1))
+                check.result(timeout=3)
+                self.assertFalse((self.home / "invoked").exists())
+
+    def test_interactive_deadline_includes_one_shot_after_mismatch(self):
+        server = self.listen()
+        worker = self.home / "slow-one-shot"
+        worker.write_text("""#!/usr/bin/env python3
+import json, sys, time
+from pathlib import Path
+json.load(sys.stdin)
+(Path.home() / 'invoked').touch()
+time.sleep(1.7)
+print(json.dumps(dict(version=1, engine_version='1.0.0', policy_version='0'*16,
+    status='complete', items=[dict(id='1', status='complete', findings=[])])))
+""")
+        worker.chmod(0o700)
+        self.config.write_text(f"worker='{worker}'\n")
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            check = pool.submit(self.interactive)
+            with server.accept()[0] as client, client.makefile("rb") as stream:
+                client.settimeout(4)
+                self.assertEqual(json.loads(stream.readline())["op"], "open")
+                time.sleep(0.7)
+                client.sendall(b'{"state":"different"}\n')
+                self.assertFalse(stream.read(1))
+            check.result(timeout=3)
+            self.assertTrue((self.home / "invoked").exists())
 
     def test_cli_autostart(self):
         self.command("daemon", "enable")

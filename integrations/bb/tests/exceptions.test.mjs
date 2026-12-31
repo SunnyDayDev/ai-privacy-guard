@@ -367,20 +367,24 @@ test("scopes do not cross concurrent requests, operations or rules", async (t) =
 test("older or malformed scanner responses cannot grant a plugin exception", async (t) => {
   const { send } = await setup(t, { dispatchMode: "configured" });
   const start = Buffer.byteLength(prefix);
-  const mock = (bb, category = "model_secret") => {
+  const mock = (bb, category = "model_secret", changes = {}) => {
     const response = {
+      version: 1,
+      mode: "configured",
+      coverage: "configured",
       status: "complete",
       decision: "review",
       findings: [
         { category, decision: "review", start, end: start + value.length },
       ],
       bb,
+      ...changes,
     };
     writeFileSync(
       cli,
       "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" +
         JSON.stringify(response) +
-        "'\nexit 1\n",
+        "'\n",
       { mode: 0o700 },
     );
   };
@@ -400,9 +404,30 @@ test("older or malformed scanner responses cannot grant a plugin exception", asy
     mock(bb);
     assert.equal(await send(), "reject");
   }
+  for (const changes of [
+    { version: undefined, coverage: undefined, mode: undefined },
+    { version: 2 },
+    { mode: "model" },
+    { coverage: "rules_fallback" },
+    { decision: "block" },
+    {
+      findings: [
+        {
+          category: "model_secret",
+          decision: "review",
+          start: start - 2,
+          end: start,
+        },
+      ],
+    },
+  ]) {
+    mock(result, "model_secret", changes);
+    assert.equal(await send(), "reject");
+  }
   mock(result, "credential");
   assert.equal(await send(), "reject");
   mock(result);
+  assert.equal(await send(), "proceed");
   assert.equal(
     await send(text, { origin: null, originPluginId: null }),
     "reject",

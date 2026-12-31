@@ -113,7 +113,8 @@ export async function status() {
   const result = z
     .object({
       version: z.literal(1),
-      status: vaultResult.shape.status,
+      status: z.enum(["enabled", "paused", "unconfigured"]),
+      protection: z.enum(["encrypted", "plaintext"]).optional(),
       id: z.uuid().optional(),
       recipients: vaultResult.shape.recipients,
     })
@@ -124,7 +125,14 @@ export async function status() {
       id: undefined,
       recipients: undefined,
     };
-  const { id, recipients, status } = result.data;
+  const { id, recipients, status, protection } = result.data;
+  if (protection === "plaintext")
+    return {
+      status: "plaintext" as const,
+      id: undefined,
+      recipients: undefined,
+    };
+  if (status === "unconfigured" && (id || recipients)) throw error();
   if (status !== "unconfigured" && (!id || !recipients?.length)) throw error();
   return { id, status, recipients };
 }
@@ -170,11 +178,14 @@ export function bridge(kv: BbPluginApi["storage"]["kv"]) {
       throw error();
     await kv.delete(key(thread));
   }
-  async function retry() {
+  async function retry(selected?: string) {
     for (const k of await kv.list("vault-owner:")) {
       const id = k.slice("vault-owner:".length);
-      if ((await lookup(id))?.phase === "delete")
-        await forget(id).catch(() => {});
+      const marker = await lookup(id);
+      if (marker?.phase !== "delete") continue;
+      selected ??= (await status()).id;
+      if (!selected) return;
+      if (marker.vault === selected) await forget(id).catch(() => {});
     }
   }
   async function get(
@@ -242,14 +253,21 @@ export function bridge(kv: BbPluginApi["storage"]["kv"]) {
   ) {
     const { vault, version, report, decisions } = state;
     const issues = z.array(item).parse(report.issues);
+    const withheld = new Set(report.withheld);
     const history = version ? [] : z.array(item).parse(state.history);
     const rows = entries.parse([...decisions]);
     const batch = randomUUID();
     let index = 0;
     const target = () => ({ thread, vault, version, index });
     async function stage(offset: number, events: SubmissionEvent[]) {
+      const current = issues.slice(offset, offset + 256);
       const page = {
-        issues: issues.slice(offset, offset + 256),
+        issues: current,
+        withheld: [
+          ...new Set(
+            current.map((i) => i.seq).filter((seq) => withheld.has(seq)),
+          ),
+        ],
         history: history.slice(offset, offset + 256),
         decisions: rows.slice(offset, offset + 256),
       };

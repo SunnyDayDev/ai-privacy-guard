@@ -275,12 +275,7 @@ fn prepare(s: &mut Store, id: Uuid, thread: &str, event: Event) -> Result<()> {
             evidence: true,
             exposure: true,
         };
-        let plain = zeroize::Zeroizing::new(serde_json::to_vec(&e)?);
-        let blob = encode(&protect(
-            &decode(&s.header.master)?,
-            &row.aad(&s.header)?,
-            &plain,
-        )?);
+        let blob = row.seal(s, &e)?;
         s.put(&format!("t:{id}:e:{uuid}"), &Prepared { row, blob, tag })?;
     }
     Ok(())
@@ -372,7 +367,10 @@ pub fn dispatch(s: &mut Store, op: &str, params: Value) -> Result<Value> {
                 || target.version != h.map(|x| x.version)
                 || batch.is_nil()
                 || page.pages() != 1
-                || !page.withheld.is_empty()
+                || page
+                    .withheld
+                    .iter()
+                    .any(|seq| !page.issues.iter().any(|i| i.seq == *seq))
             {
                 return Err(Conflict);
             }
@@ -454,7 +452,11 @@ fn commit(s: &mut Store, c: Commit) -> Result<Value> {
     data.history.extend(old.history);
     data.history
         .extend(old.issues.into_iter().filter(|i| i.location.is_some()));
-    data.withheld = old.withheld;
+    // A client can request stricter masking for a reported event. It can
+    // never remove an existing restriction, including one set by cleanup.
+    data.withheld.extend(old.withheld);
+    data.withheld.sort_unstable();
+    data.withheld.dedup();
     let mut history = HashMap::new();
     for i in &mut data.history {
         i.tag = None;

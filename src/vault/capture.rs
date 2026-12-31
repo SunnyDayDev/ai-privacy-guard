@@ -32,7 +32,7 @@ pub fn decision(d: Decision) -> String {
     .into()
 }
 impl Capture<'_> {
-    pub fn record(&self, text: &str, hits: &[Finding], explicit: bool) -> bool {
+    pub fn record(&self, text: &str, hits: &[Finding], all: &[Finding], explicit: bool) -> bool {
         if hits.is_empty() {
             return true;
         }
@@ -61,7 +61,7 @@ impl Capture<'_> {
                     complete = false;
                     continue;
                 };
-                let Ok(e) = evidence::select(text, field.clone(), h, hits) else {
+                let Ok(e) = evidence::select(text, field.clone(), h, all) else {
                     complete = false;
                     continue;
                 };

@@ -1,48 +1,10 @@
+//! Built-in rule adapter and masking vocabulary.
 mod disclosure;
 pub mod mask;
 
+pub use privacy_guard::{Decision, Finding, decide};
 use regex::Regex;
-use serde::Serialize;
 use std::sync::LazyLock;
-
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Decision {
-    Allow,
-    Review,
-    Block,
-}
-#[derive(Serialize)]
-pub struct Finding {
-    pub category: &'static str,
-    pub start: usize,
-    pub end: usize,
-    pub decision: Decision,
-    #[serde(skip)]
-    pub model_prediction: bool,
-}
-impl Finding {
-    // Only the built-in assignment rule includes a pair of enclosing quotes.
-    pub fn value_range(&self, text: &str) -> std::ops::Range<usize> {
-        if self.category == "credential"
-            && let [q @ (b'\'' | b'"'), .., end] = &text.as_bytes()[self.start..self.end]
-            && q == end
-        {
-            return self.start + 1..self.end - 1;
-        }
-        self.start..self.end
-    }
-}
-
-pub fn decide(hits: &[Finding]) -> Decision {
-    if hits.iter().any(|h| h.decision == Decision::Block) {
-        Decision::Block
-    } else if hits.iter().any(|h| h.decision == Decision::Review) {
-        Decision::Review
-    } else {
-        Decision::Allow
-    }
-}
 
 static PATTERNS: LazyLock<Vec<(&str, Regex, Decision)>> = LazyLock::new(|| {
     use Decision::*;

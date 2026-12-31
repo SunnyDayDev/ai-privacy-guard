@@ -1,4 +1,5 @@
 use crate::{Host, Scanner, setup::Mode};
+use privacy_guard::Inspection;
 use serde_json::{Value, json};
 
 fn check(
@@ -25,34 +26,38 @@ fn check(
         _ => v.to_string(),
     };
     let scanner = Scanner::context()?;
-    let mut hits = scanner.scan(&text, false)?;
+    let detect = |text: &str| scanner.scan(text, false);
+    let mut inspection = Inspection::run(&text, detect).map_err(|_| ())?;
     let mut fields = Vec::new();
     if v.is_string() {
         fields.push(0..text.len());
-    } else if hits.is_empty() {
+    } else if inspection.findings().is_empty() {
         // Preserve the original decoded fallback and its per-string boundaries.
+        drop(inspection);
         text.clear();
         collect_strings(v, &mut text, &mut fields);
-        hits = scanner.scan(&text, false)?;
+        inspection = Inspection::run(&text, detect).map_err(|_| ())?;
     } else {
         fields = serialized_fields(&text);
     }
-    let Some(hit) = hits.first() else {
+    let Some(hit) = inspection.findings().first() else {
         return Ok(None);
     };
     let supplied = |field: &str| data.get(field).map(|id| id.as_str().unwrap_or_default());
-    *saved = crate::vault::Capture {
-        origin: match host {
-            Host::Claude => "claude",
-            Host::Codex => "codex",
-        },
-        kind: event,
-        session: supplied("session_id"),
-        event: supplied("event_id"),
-        exposure: event == "PostToolUse",
-        fields: &fields,
-    }
-    .record(&text, &hits, false);
+    *saved = inspection.record(|text, hits, all| {
+        crate::vault::Capture {
+            origin: match host {
+                Host::Claude => "claude",
+                Host::Codex => "codex",
+            },
+            kind: event,
+            session: supplied("session_id"),
+            event: supplied("event_id"),
+            exposure: event == "PostToolUse",
+            fields: &fields,
+        }
+        .record(text, hits, all, false)
+    });
     Ok(Some(hit.category))
 }
 

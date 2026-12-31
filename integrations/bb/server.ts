@@ -457,7 +457,9 @@ export default function plugin(bb: BbPluginApi) {
     try {
       let state = await storage.get(id);
       let report = state?.report ?? (await readLegacy(id));
-      const enabled = state && (await vault.status()).status === "enabled";
+      const currentVault = state && (await vault.status());
+      if (state && currentVault?.id !== state.vault) throw new Error();
+      const enabled = currentVault?.status === "enabled";
       let restart = reset;
       do {
         if (cancelled()) return false;
@@ -526,6 +528,7 @@ export default function plugin(bb: BbPluginApi) {
               if (decision.fallback)
                 report.fallbacks = (report.fallbacks ?? 0) + 1;
               const hits: SubmissionEvent["hits"] = [];
+              const start = report.issues.length;
               const approved = receipts.match(id, row.seq, row.type, view);
               for (const { hit, tag } of groupMatches(
                 id,
@@ -566,6 +569,15 @@ export default function plugin(bb: BbPluginApi) {
                   hit.end <= approved.end
                 )
                   muted.add(issueKey(issue));
+              }
+              // Omitted neighbors cannot be masked by a later reader. Keep
+              // the selection available without sharing surrounding text.
+              if (decision.withholdContext && report.issues.length > start) {
+                (report.withheld ??= []).push(row.seq);
+                for (const hit of hits) {
+                  const { start, end } = hit.issue.location!;
+                  hit.field = [start, end];
+                }
               }
               if (hits.length)
                 captures.push({
@@ -751,7 +763,13 @@ export default function plugin(bb: BbPluginApi) {
         const info = await vault.status();
         if (action !== "status" && (!info.id || info.id !== input.vault))
           throw new Error();
-        if (action === "status") await storage.retry();
+        if (action === "status" && info.status === "plaintext")
+          return { status: info.status, adopted: false };
+        // A valid UUID and cleanup token from B cannot authorize an action
+        // through a thread owned by A. Check before any mutation or retry.
+        const owner = await storage.lookup(id);
+        if (owner && owner.vault !== info.id) throw new Error();
+        if (action === "status" && info.id) await storage.retry(info.id);
         let result = {};
         if (action === "adopt") await adopt(id, input.vault!);
         if (action === "backfill") {
@@ -760,12 +778,13 @@ export default function plugin(bb: BbPluginApi) {
             !config.enabled ||
             config.auditMode === "off" ||
             info.status !== "enabled" ||
-            (await storage.lookup(id))?.phase !== "ready" ||
+            owner?.phase !== "ready" ||
             !(await audit(id, true, true))
           )
             throw new Error();
         }
         if (action === "preview" || action === "confirm") {
+          if (owner && owner.phase !== "ready") throw new Error();
           if (action === "preview" ? !input.scope : !input.token)
             throw new Error();
           result = await vault.clear(input);

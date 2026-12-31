@@ -1,0 +1,5 @@
+version = "0.1.0"
+provides = { installer = 1 }
+requires = { cli = 1 }
+optional = { bb = 1 }
+sources = ["install.sh"]

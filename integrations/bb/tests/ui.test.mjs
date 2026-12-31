@@ -2094,6 +2094,8 @@ test("vault setup and maintenance discard stale targets and disable paused captu
       rpc: {
         report: () => ({ issues: [], cursor: 0, incomplete: false }),
         vault: (input) => {
+          if (configured === "plaintext")
+            return { status: "plaintext", adopted: false };
           if (!configured) return { status: "unconfigured", adopted: false };
           if (input.action === "preview") {
             preview = input;
@@ -2119,6 +2121,11 @@ test("vault setup and maintenance discard stale targets and disable paused captu
   fireEvent.click(await slot.findByText("Finding vault"));
   await slot.findByText(/Not configured/);
   assert.equal(slot.queryByText("Adopt this thread"), null);
+  configured = "plaintext";
+  fireEvent.click(slot.getByText("Refresh vault"));
+  await slot.findByText(/BB requires an encrypted store/);
+  assert.equal(slot.queryByText("Adopt this thread"), null);
+  assert.equal(slot.queryByText("Preview cleanup"), null);
   configured = true;
   fireEvent.click(slot.getByText("Refresh vault"));
   assert.equal((await slot.findByText("Capture history")).disabled, true);

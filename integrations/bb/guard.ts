@@ -8,7 +8,6 @@ import {
   presetLabels,
   privacyPlugin,
 } from "./exposure.ts";
-import { evaluate, type Detector } from "./policy.ts";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -25,9 +24,24 @@ export const hookStatus = z.object({
   "post-commit": hookState.optional(),
   "pre-push": hookState,
 });
+// Accepted v1 wire pairs. The CLI controls which passes run and which
+// Findings survive. A mismatched reply cannot stand in for the request.
+const coverage = {
+  configured: ["configured"],
+  rules: ["rules"],
+  model: ["model", "rules_fallback"],
+  confirm: ["rules", "rules_model", "rules_fallback"],
+  reverse: ["model", "model_rules", "rules_fallback"],
+  both: ["rules_model", "rules_fallback"],
+  screen: ["model_rules", "rules_fallback"],
+} as const;
 const reply = z
   .object({
+    version: z.literal(1),
+    mode: z.enum(Object.keys(coverage) as (keyof typeof coverage)[]),
+    coverage: z.string(),
     status: z.literal("complete"),
+    withholdContext: z.literal(true).optional(),
     bb: z
       .object({
         version: z.literal(1),
@@ -37,19 +51,35 @@ const reply = z
       .strict()
       .optional(),
     decision: z.enum(["allow", "review", "block"]),
-    findings: z.array(
-      z
-        .object({
-          category: kinds,
-          presets: presetLabels.optional(),
-          start: z.number().int().nonnegative(),
-          end: z.number().int().positive(),
-          decision: z.enum(["block", "review"]),
-        })
-        .strict(),
-    ),
+    findings: z
+      .array(
+        z
+          .object({
+            category: kinds,
+            presets: presetLabels.optional(),
+            start: z.number().int().nonnegative(),
+            end: z.number().int().positive(),
+            decision: z.enum(["block", "review"]),
+          })
+          .strict(),
+      )
+      .max(20096),
   })
   .strict();
+
+// JSON.parse silently overwrites duplicate keys. Strategy v1 strings are all
+// closed identifiers without colons, so every colon must have one surviving key.
+function strategyBody(text: string): unknown {
+  let members = 0;
+  const body: unknown = JSON.parse(text, (_key, value: unknown) => {
+    if (value && typeof value === "object" && !Array.isArray(value))
+      members += Object.keys(value).length;
+    return value;
+  });
+  for (const char of text) if (char === ":") members--;
+  if (members !== 0) throw new Error("Invalid strategy response");
+  return body;
+}
 
 export function execute(
   args: string[],
@@ -77,11 +107,13 @@ export function execute(
         encoding: "utf8",
       },
       (err, stdout) => {
-        const code = err?.code ?? 0;
+        const code = err ? err.code : 0;
         if (err?.killed || typeof code !== "number" || code < 0 || code > 2)
           return fail();
         try {
-          resolve({ code, body: JSON.parse(stdout) });
+          const body: unknown =
+            args[0] === "strategy" ? strategyBody(stdout) : JSON.parse(stdout);
+          resolve({ code, body });
         } catch {
           fail();
         }
@@ -91,54 +123,39 @@ export function execute(
     child.stdin?.end(input);
   });
 }
-export type Finding = z.infer<typeof reply>["findings"][number];
-async function inspect(
-  text: string,
-  detector: Detector,
-  interactive: boolean,
-  cwd: string,
-  scope?: Scope,
+type StrategyReply = z.infer<typeof reply>;
+export type Finding = StrategyReply["findings"][number];
+
+// Check the evidence a short circuit can actually return, before any BB
+// exception. Two-pass replies can be empty after a custom selection.
+function validCoverage(
+  r: StrategyReply,
+  keepStrong: boolean,
+  fallback: string,
 ) {
-  const args =
-    detector === "configured" ? ["scan"] : ["scan", "--detector", detector];
-  const timeout = interactive ? (detector === "model" ? 2000 : 1200) : 8000;
-  if (Buffer.byteLength(text) > eventLimit) throw new Error("Limit");
-  const { code, body } = await execute(
-    args,
-    text,
-    cwd,
-    timeout,
-    !interactive || !!scope,
-    scope,
-  );
-  const r = reply.parse(body);
-  const bytes = Buffer.from(text);
+  const expected: readonly string[] = coverage[r.mode];
+  if (!expected.includes(r.coverage)) return false;
+  if (r.mode === "reverse" && r.coverage === "model")
+    return !keepStrong && !r.withholdContext && r.findings.length === 0;
+  const degraded = r.coverage === "rules_fallback";
+  if (degraded && (fallback !== "rules" || r.withholdContext)) return false;
+  if (!degraded && r.coverage !== "rules") return true;
   if (
+    r.findings.length > 4096 ||
     r.findings.some(
       (h) =>
-        h.start >= h.end ||
-        h.end > bytes.length ||
-        (bytes[h.start] & 192) === 128 ||
-        (bytes[h.end] & 192) === 128,
-    ) ||
-    (r.findings.length === 0) !== (r.decision === "allow") ||
-    code !== (r.findings.length ? 1 : 0)
+        h.category === "model_secret" ||
+        h.category === "token" ||
+        h.category === "license_key",
+    )
   )
-    throw new Error("Invalid response");
-  if (
-    r.bb &&
-    (!scope ||
-      (r.bb.invalid && r.bb.matched.length > 0) ||
-      new Set(r.bb.matched).size !== r.bb.matched.length ||
-      r.bb.matched.some(
-        (i) =>
-          detector === "rules" ||
-          r.findings[i]?.category !== "model_secret" ||
-          r.findings[i].decision !== "review",
-      ))
-  )
-    throw new Error("Invalid exception metadata");
-  return r;
+    return false;
+  if (r.mode !== "confirm") return true;
+  // Rules fallback preserves every rule, including the one needing confirmation.
+  const needsConfirmation = r.findings.some(
+    (h) => !keepStrong || h.decision === "review",
+  );
+  return !r.withholdContext && degraded === needsConfirmation;
 }
 
 // BB retains the rendered mention in message text, including on replay when
@@ -178,7 +195,7 @@ export function inspectionView(
   references = new Set<string>(),
 ) {
   if (Buffer.byteLength(text) > eventLimit) throw new Error("Limit");
-  const spans: { start: number; end: number }[] = [];
+  const spans: [number, number][] = [];
   let bytes: Buffer | undefined;
   function mask(field: Field, pattern: RegExp, context: boolean) {
     let offset = field.start,
@@ -194,7 +211,7 @@ export function inspectionView(
       // Preserve UTF-8 byte ranges and line numbers for findings elsewhere.
       for (let i = start; i < end; i++) if (bytes[i] !== 10) bytes[i] = 32;
       if (!context) bytes.write("[SECRET]", start);
-      spans.push({ start, end });
+      spans.push([start, end]);
       offset = end;
       last = match.index + match[0].length;
     }
@@ -206,8 +223,7 @@ export function inspectionView(
   if (references.size) for (const field of messages) mask(field, labels, false);
   return {
     text: bytes?.toString() ?? text,
-    keep: (hit: Finding) =>
-      !spans.some((s) => s.start <= hit.start && hit.end <= s.end),
+    excluded: spans,
   };
 }
 
@@ -223,36 +239,85 @@ export async function inspectText(
   scope?: Scope,
 ) {
   const view = inspectionView(text, messages, references);
-  // Keep the original objects through detector combination. A confirming
-  // model prediction never grants an exception to the rule it confirms.
-  const allowed = new Set<Finding>();
-  let invalid = false;
-  const result = await evaluate(
-    mode,
-    fallback,
-    keepStrong,
-    async (detector) => {
-      const scan = await inspect(
-        view.text,
-        detector,
-        interactive,
-        cwd,
-        view.text === text ? scope : undefined,
-      );
-      if (scan.bb?.invalid) invalid = true;
-      for (const i of scan.bb?.matched ?? []) allowed.add(scan.findings[i]);
-      return scan.findings.filter(view.keep);
-    },
+  if (mode === "off")
+    return {
+      hits: [],
+      fallback: false,
+      invalid: false,
+      excepted: false,
+      withholdContext: false,
+    };
+
+  const context = view.excluded.length ? undefined : scope;
+  // Match event byte offsets even when BB supplied an unpaired surrogate.
+  const bytes = Buffer.from(view.text);
+  const timeout = !interactive
+    ? 10000
+    : mode === "rules" || mode === "configured"
+      ? 1200
+      : 3200;
+  const { code, body } = await execute(
+    ["strategy"],
+    JSON.stringify({
+      version: 1,
+      mode,
+      fallback,
+      keepStrong,
+      interactive,
+      text: bytes.toString("utf8"),
+      excluded: view.excluded,
+    }),
+    cwd,
+    timeout,
+    !interactive || !!context,
+    context,
   );
-  const hits =
-    result.fallback || invalid
-      ? result.hits
-      : result.hits.filter((h) => !allowed.has(h));
+  const parsed = reply.safeParse(body);
+  if (!parsed.success) throw new Error("Invalid strategy response");
+  const r = parsed.data;
+  const degraded = r.coverage === "rules_fallback";
+  if (
+    code !== 0 ||
+    mode !== r.mode ||
+    !validCoverage(r, keepStrong, fallback) ||
+    r.findings.some(
+      (h) =>
+        h.start >= h.end ||
+        h.end > bytes.length ||
+        (bytes[h.start] & 192) === 128 ||
+        (bytes[h.end] & 192) === 128,
+    ) ||
+    (r.findings.length === 0) !== (r.decision === "allow") ||
+    r.findings.some((h) => h.decision === "block") !== (r.decision === "block")
+  )
+    throw new Error("Invalid strategy response");
+  const matched = r.bb?.matched ?? [];
+  // Narrowing implies at least one additional original Finding. Eligibility
+  // is capped before selection, and a rules-first model check implies a rule veto.
+  const minimumOriginal = r.findings.length + (r.withholdContext ? 1 : 0);
+  if (
+    !!r.bb !== !!context ||
+    (matched.length > 0 &&
+      (r.bb?.invalid ||
+        degraded ||
+        r.coverage === "rules" ||
+        r.mode === "confirm" ||
+        minimumOriginal > 32)) ||
+    matched.some(
+      (i, j) =>
+        (j > 0 && i <= matched[j - 1]) ||
+        r.findings[i]?.category !== "model_secret" ||
+        r.findings[i].decision !== "review",
+    )
+  )
+    throw new Error("Invalid exception metadata");
+  const excepted = matched.length > 0;
   return {
-    hits,
-    fallback: result.fallback,
-    invalid,
-    excepted: hits.length !== result.hits.length,
+    hits: r.findings.filter((_, i) => !matched.includes(i)),
+    fallback: degraded,
+    invalid: r.bb?.invalid ?? false,
+    excepted,
+    withholdContext: r.withholdContext === true || excepted,
   };
 }
 

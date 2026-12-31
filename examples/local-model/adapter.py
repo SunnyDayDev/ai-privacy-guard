@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Synthetic marker demo. Replace the lookup with trusted local inference."""
-import json
 from pathlib import Path
 import re
 import sys
@@ -9,9 +8,9 @@ if __name__ == "__main__" and not sys.argv[1:]:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "engine"))
 
 from bridge import WIRE_LIMIT
-from detect import process
 from model_api import serve
-from protocol import encoded, failure
+from server import reply
+from worker import process
 
 
 class Demo:
@@ -29,16 +28,10 @@ def main():
     if sys.argv[1:] == ["--serve"]:
         serve(Demo())
         return 0
-    try:
-        data = sys.stdin.buffer.read(WIRE_LIMIT + 1)
-        if len(data) > WIRE_LIMIT:
-            raise OverflowError()
-        response = process(json.loads(data.decode()), Demo())
-        sys.stdout.buffer.write(encoded(response))
-        return 0
-    except Exception:
-        sys.stdout.buffer.write(encoded(failure("processing")))
-        return 1
+    data = sys.stdin.buffer.read(WIRE_LIMIT + 1)
+    response, status = reply(data, lambda req: process(req, Demo()))
+    sys.stdout.buffer.write(response)
+    return status
 
 
 if __name__ == "__main__":

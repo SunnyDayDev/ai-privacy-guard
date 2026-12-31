@@ -1,8 +1,14 @@
-use super::{Error::*, Result, crypto::*, evidence::Evidence, store::*};
+use super::{
+    Error::*,
+    Result,
+    crypto::decode,
+    evidence::Evidence,
+    protection::{Header, Protection, Reader},
+    store::*,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,24 +32,55 @@ impl Record {
     }
     pub fn save(&self, s: &mut Store, e: Option<&Evidence>) -> Result<()> {
         if let Some(e) = e {
-            let plain = Zeroizing::new(serde_json::to_vec(e)?);
-            let blob = protect(&decode(&s.header.master)?, &self.aad(&s.header)?, &plain)?;
-            s.put(&format!("e:{}", self.id), &encode(&blob))?;
+            self.save_evidence(s, e)?;
         }
         s.put(&format!("m:{}", self.id), self)
     }
+    pub fn seal(&self, s: &Store, evidence: &Evidence) -> Result<String> {
+        s.protection.require_encrypted()?;
+        s.header.seal_evidence(&self.aad(&s.header)?, evidence)
+    }
+
+    fn save_evidence(&self, s: &mut Store, evidence: &Evidence) -> Result<()> {
+        let key = format!("e:{}", self.id);
+        match s.protection {
+            Protection::Encrypted => s.put(&key, &self.seal(s, evidence)?),
+            Protection::Plaintext => s.put(&key, evidence),
+        }
+    }
+
     pub fn sealed(&self, s: &Store) -> Result<Vec<u8>> {
+        s.protection.require_encrypted()?;
         if !self.evidence {
             return Err(Denied);
         }
         decode(&s.get::<String>(&format!("e:{}", self.id))?.ok_or(Invalid)?)
     }
-    pub fn reveal(&self, s: &Store, reader: &dyn KeyProvider) -> Result<Evidence> {
-        let master = s.header.master_key(reader)?;
-        let plain = unprotect(&master, &self.aad(&s.header)?, &self.sealed(s)?)?;
-        Ok(serde_json::from_slice(&plain)?)
+
+    pub fn check_evidence(&self, s: &Store) -> Result<()> {
+        match s.protection {
+            Protection::Encrypted => self.sealed(s).map(drop),
+            Protection::Plaintext => self.reveal(s, Reader::Local).map(drop),
+        }
+    }
+
+    pub fn reveal(&self, s: &Store, reader: Reader<'_>) -> Result<Evidence> {
+        if !self.evidence {
+            return Err(Denied);
+        }
+        match (s.protection, reader) {
+            (Protection::Encrypted, Reader::Registered(key)) => {
+                s.header
+                    .open_evidence(key, &self.aad(&s.header)?, &self.sealed(s)?)
+            }
+            (Protection::Plaintext, Reader::Local) => {
+                s.get(&format!("e:{}", self.id))?.ok_or(Invalid)
+            }
+            _ => Err(Denied),
+        }
     }
 }
+
 pub fn find(s: &Store, id: Uuid) -> Result<Record> {
     let row: Record = s.get(&format!("m:{id}"))?.ok_or(Invalid)?;
     if row.id != id || row.start >= row.end || row.end > 524288 {

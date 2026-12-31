@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ai-privacy-guard:reader:1",
+  "title": "Reader API v1 request or success reply",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/reply" }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "not": { "const": "00000000-0000-0000-0000-000000000000" }
+    },
+    "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "revision": { "type": "integer", "minimum": 1, "maximum": 18446744073709551615 },
+    "time": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
+    "point": { "type": "string", "pattern": "^B[A-P][A-Za-z0-9+/]{85}=$" },
+    "sealed": { "type": "string", "pattern": "^[A-Za-z0-9+/]{151}=$" },
+    "proof": { "type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$" },
+    "bytes": { "type": "string", "minLength": 4, "pattern": "^[A-Za-z0-9+/]+={0,2}$" },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "id", "op", "params"],
+      "properties": {
+        "version": { "const": 1 },
+        "id": { "$ref": "#/$defs/uuid" },
+        "op": { "enum": ["begin", "finish"] },
+        "params": { "type": "object" }
+      },
+      "if": { "properties": { "op": { "const": "begin" } } },
+      "then": { "properties": { "params": { "$ref": "#/$defs/begin" } } },
+      "else": { "properties": { "params": { "$ref": "#/$defs/finish" } } }
+    },
+    "begin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vault", "public", "intent"],
+      "properties": {
+        "vault": { "$ref": "#/$defs/uuid" },
+        "public": { "$ref": "#/$defs/point" },
+        "intent": {
+          "type": "object",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "required": ["action"],
+              "properties": { "action": { "const": "enroll" } }
+            },
+            {
+              "additionalProperties": false,
+              "required": ["action", "request", "confirm"],
+              "properties": {
+                "action": { "const": "approve" },
+                "request": { "$ref": "#/$defs/uuid" },
+                "confirm": { "$ref": "#/$defs/fingerprint" }
+              }
+            },
+            {
+              "additionalProperties": false,
+              "required": ["action", "id"],
+              "properties": {
+                "action": { "const": "reveal" },
+                "id": { "$ref": "#/$defs/uuid" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "finish": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vault", "challenge", "proof"],
+      "properties": {
+        "vault": { "$ref": "#/$defs/uuid" },
+        "challenge": { "$ref": "#/$defs/uuid" },
+        "proof": { "$ref": "#/$defs/proof" },
+        "wrapped": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sealed" }] }
+      }
+    },
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "id", "outcome", "revision", "result"],
+      "properties": {
+        "version": { "const": 1 },
+        "id": { "$ref": "#/$defs/uuid" },
+        "outcome": { "const": "ok" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "result": {
+          "oneOf": [
+            { "$ref": "#/$defs/challenge" },
+            { "$ref": "#/$defs/enrolled" },
+            { "$ref": "#/$defs/approved" },
+            { "$ref": "#/$defs/delivery" }
+          ]
+        }
+      }
+    },
+    "challenge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["challenge", "generation", "sealed", "approval"],
+      "properties": {
+        "challenge": { "$ref": "#/$defs/uuid" },
+        "generation": { "$ref": "#/$defs/uuid" },
+        "sealed": { "$ref": "#/$defs/sealed" },
+        "approval": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["target", "master", "slot"],
+              "properties": {
+                "target": { "$ref": "#/$defs/point" },
+                "master": { "$ref": "#/$defs/point" },
+                "slot": { "$ref": "#/$defs/sealed" }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "enrolled": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request", "fingerprint", "expires"],
+      "properties": {
+        "request": { "$ref": "#/$defs/uuid" },
+        "fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "expires": { "$ref": "#/$defs/time" }
+      }
+    },
+    "approved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "id", "generation", "revision", "status", "recipients"],
+      "properties": {
+        "version": { "const": 1 },
+        "id": { "$ref": "#/$defs/uuid" },
+        "generation": { "$ref": "#/$defs/uuid" },
+        "revision": { "$ref": "#/$defs/revision" },
+        "status": { "enum": ["enabled", "paused"] },
+        "recipients": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fingerprint", "verified"],
+            "properties": {
+              "fingerprint": { "$ref": "#/$defs/fingerprint" },
+              "verified": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "record", "aad", "blob"],
+      "properties": {
+        "slot": { "$ref": "#/$defs/sealed" },
+        "record": { "$ref": "#/$defs/record" },
+        "aad": { "$ref": "#/$defs/bytes" },
+        "blob": { "$ref": "#/$defs/bytes", "minLength": 192 }
+      }
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id", "session", "origin", "recorded", "event", "field",
+        "category", "decision", "start", "end", "exposure", "evidence"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "session": { "$ref": "#/$defs/uuid" },
+        "origin": { "type": "string" },
+        "recorded": { "$ref": "#/$defs/time" },
+        "event": { "type": "string" },
+        "field": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "category": { "type": "string" },
+        "decision": { "enum": ["allow", "review", "block"] },
+        "start": { "type": "integer", "minimum": 0, "maximum": 524287 },
+        "end": { "type": "integer", "minimum": 1, "maximum": 524288 },
+        "exposure": { "type": "boolean" },
+        "evidence": { "const": true }
+      }
+    },
+    "associatedData": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "prefixItems": [
+        { "const": 1 },
+        { "$ref": "#/$defs/uuid" },
+        { "$ref": "#/$defs/uuid" },
+        { "$ref": "#/$defs/record" }
+      ]
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "value", "after"],
+      "properties": {
+        "before": { "type": "string", "maxLength": 256 },
+        "value": { "type": "string", "minLength": 1, "maxLength": 524288 },
+        "after": { "type": "string", "maxLength": 256 }
+      }
+    }
+  }
+}

@@ -1,7 +1,9 @@
-# Encrypted local Finding history
+# Local Finding history
 
 Capture is off until you configure a vault. Use a private directory on
 the reading machine, outside any project. The CLI works without BB.
+Encryption is the default. These initial instructions apply to both the
+original vault and newly selected encrypted stores.
 
 ```sh
 privacy-guard vault keygen --private-key reader.key --public-key reader.pub
@@ -41,6 +43,94 @@ file has no separate biometric check. A public-only setup remains
 unverified until a reader proves possession. Test with synthetic data
 before relying on access. See [the security boundaries](../SECURITY.md).
 
+## Selecting history
+
+Without a `[storage]` section in the selected personal `modules.toml`, the
+CLI uses the existing encrypted `~/.config/ai-privacy-guard/vault` unchanged.
+To keep another history, put the following in
+`~/.config/ai-privacy-guard/modules.toml` or in a personal profile's
+`profiles/NAME/modules.toml` under the same account directory.
+
+```toml
+[storage]
+store = "work"
+backend = "redb"
+protection = "encrypted"
+```
+
+Only `store` is required. The example shows both defaults. Use 1 to 64
+lowercase ASCII letters, digits, hyphens or underscores, starting with a
+letter or digit. The name selects `stores/STORE` under the account directory.
+Different profiles with the same selection share that store. For example,
+`privacy-guard --profile lab vault status` selects the lab profile for one
+command. Apply the same profile to setup, recording and maintenance.
+The original vault has no selectable name. A missing section in a named
+profile also selects that original vault.
+
+For independent storage use a new name and the absolute path of a
+trusted [Storage API v1](../contracts/storage/README.md) executable.
+The path must contain no control characters and fit within 4096 UTF-8
+bytes. Only the program backend accepts this setting. Replace the path
+below with your installation of the [SQLite example](../examples/storage/sqlite.py)
+or another compatible program.
+
+```toml
+[storage]
+store = "archive"
+backend = "program"
+program = "/absolute/path/to/provider"
+```
+
+Check status before initialization. Selecting a name creates nothing.
+Initialize encrypted stores with the public key and verified fingerprint
+as above. Each store has its own UUID, history, capture switch, reader
+state and cleanup confirmations. Switching never transfers records.
+Restore the previous settings to return to the previous store. Changing
+the protection, backend or program path for an existing name fails. Keep
+the entire private directory, including its binding, lock, metadata keys
+and provider files, together. Do not rename or edit its files to migrate it.
+
+On a provider failure, restore the compatible executable at the configured
+path, check permissions, then check status and list history. A failed
+commit acknowledgement can mean a complete write already took effect.
+There is no automatic replay or fallback. A provider update at the same
+path runs with the account's permissions. Verify its origin and compatibility
+independently. The CLI cannot detect every omitted row or rollback by an
+untrustworthy backend. Capture can miss writes under contention.
+
+### Deliberate plaintext storage
+
+**Anyone able to read a plaintext store or its backups can read the retained
+evidence.** Both backends support this choice for a new named store.
+A local program receives readable storage rows on its private stream.
+An account key authenticates rows against corruption and provides no
+confidentiality. Journal files and deleted pages may retain old data.
+
+```toml
+[storage]
+store = "local-demo"
+protection = "plaintext"
+```
+
+Confirm the exact name explicitly. Use the same private terminal precautions
+as for encrypted reveal. Lists remain metadata-only.
+
+```sh
+privacy-guard vault init --plaintext --confirm local-demo
+privacy-guard vault status
+privacy-guard vault list
+privacy-guard vault reveal FINDING_UUID --plaintext
+privacy-guard vault reveal match:FINDING_UUID --plaintext
+```
+
+Status shows `"protection":"plaintext"` and no recipients. The second
+reveal form omits context. Plaintext stores support local capture,
+pause, resume, listing, cleanup and confirmed reset. They reject
+`vault request`, `vault reader`, enrollment, approval, rotation,
+revocation and key-based reveal. BB adoption and review require an
+encrypted vault. If BB has already adopted sessions, keep its original
+encrypted selection and use a separate profile for standalone history.
+
 ## Capture scope
 
 After setup, enabled agent and Git hooks record Findings automatically.
@@ -52,21 +142,30 @@ detector passes remain transient. Direct scans require `--record`.
 A storage warning does not turn a failed inspection into a clean result.
 A missed write is never queued for automatic retry.
 
-The vault lives under the account's `~/.config/ai-privacy-guard/vault`.
-It encrypts metadata under a separate account key so normal lists can run
-without the reader. Each match has a separate encryption key protected by
+A configured scan records only the Findings retained by its strategy.
+It still masks all detected neighbors and repetitions in each excerpt.
+BB receives only the final selection. If selection or an exception drops
+a candidate, new BB evidence from that event has no surrounding context
+and masked usage is unavailable for that event.
+
+An encrypted vault protects metadata under a separate account key so normal
+lists can run without the reader. Each match has a separate encryption key protected by
 the current vault public key. An excerpt contains at most 256 bytes on
 each side from the same field. Ambiguous context can be omitted. Other
 unrecognized sensitive text may be present. No destination is reopened.
 
-Use `vault request` for one version 1 JSON request on stdin. The fields
-are `version`, a fresh UUID `id`, `op` and an object `params`. For
+For encrypted stores use `vault request` for one version 1 JSON request
+on stdin. The fields are `version`, a fresh UUID `id`, `op` and an object `params`. For
 `status` use empty parameters. For `list` pass an optional session UUID,
 limit (1 to 100, default 50) and cursor. Check exit zero, version,
 matching request ID, revision, outcome `ok` and result schema before
 use. Reject frames above 4 MiB. Failures exit 2 with a fixed reason.
 
 ## Connect a second reader
+
+Independent clients can implement [Reader API v1](../contracts/reader/README.md).
+Changing clients leaves the vault format unchanged. A new key requires
+enrollment and approval.
 
 Use an already authenticated SSH account and an independently verified SSH
 host key. Configure a simple alias in your SSH configuration. The remote
@@ -202,6 +301,13 @@ old keys and ciphertext copies cannot be recalled by revocation.
 Open **Privacy → Context → Finding vault** on the BB server. Verify the
 server vault UUID and recipients before adopting a thread. Other hosts
 have independent vaults. CLI setup alone never adopts any BB thread.
+An adopted thread stays bound to its original vault UUID. Selecting another
+store on the server cannot move ownership or authorize cleanup through
+that thread, even with a valid token from the second store. Return to the
+original selection and refresh to continue. With plaintext selected, the
+panel disables vault actions even before initialization. The standalone
+CLI identifies the selection with `"protection":"plaintext"` in status.
+
 Pausing capture leaves review metadata, including decisions, with its
 existing owner. A normal rescan cannot restore cleared records or fill
 old evidence gaps. **Capture history** requires enabled audit and explicit
@@ -217,8 +323,8 @@ identity and migration phase for routing. Failed writes leave the previous
 snapshot available. After a successful commit, BB verifies the snapshot
 before retiring its previous copies. Refresh and retry interrupted adoption
 with the same CLI and vault. An ownership marker prevents a second writer.
-Deleting a thread queues an offline deletion for retry on refresh or
-within one minute while the plugin runs.
+Deleting a thread queues an offline deletion for retry against its own
+store on refresh or within one minute while the plugin runs.
 
 Before commitment, keep the old state and repair or reinstall the matching
 CLI and plugin. After commitment, pause capture and roll back only to a

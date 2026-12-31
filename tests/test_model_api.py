@@ -108,3 +108,9 @@ class Models(unittest.TestCase):
         with patch.object(Demo, "spans", return_value=[valid] * 16001):
             with self.assertRaises(ValueError):
                 infer(query, Demo())
+            with self.assertRaises(ValueError):
+                process(dict(batch(), items=[dict(id="1", text="demo")]), Demo())
+        with patch.object(Demo, "spans", return_value=[valid] * 16000):
+            self.assertEqual(len(infer(query, Demo())["spans"]), 16000)
+            answer = process(dict(batch(), items=[dict(id="1", text="demo")]), Demo())
+            self.assertEqual(len(answer["items"][0]["findings"]), 1)
