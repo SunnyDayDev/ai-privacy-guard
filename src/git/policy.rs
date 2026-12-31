@@ -155,8 +155,8 @@ impl Local {
             source,
             personal,
             trusted_blob,
-            profiles: scanner.profiles.personal(&scanner.ignore),
-            gitleaks_rules: scanner.gitleaks_rules.clone(),
+            profiles: scanner.personal_profiles(),
+            gitleaks_rules: scanner.gitleaks_rules().clone(),
         })
     }
 

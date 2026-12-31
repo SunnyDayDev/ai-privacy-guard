@@ -2,9 +2,10 @@ mod delta;
 pub mod policy;
 pub mod review;
 use crate::{
-    Decision, Scanner, decide,
+    Decision, Scanner,
     setup::{self, Mode},
 };
+use privacy_guard::Inspection;
 use std::{
     collections::BTreeMap,
     fs::OpenOptions,
@@ -201,7 +202,9 @@ fn inspect(staged: bool, mode: Mode) -> Result<u8, ()> {
                 continue;
             }
             let (text, offsets) = delta::inspection_text(lines);
-            let hits = scanner.scan(&text, true)?;
+            let inspection =
+                Inspection::run(&text, |text| scanner.scan(text, true)).map_err(|_| ())?;
+            let hits = inspection.findings();
             if !hits.is_empty() {
                 let mut fields = Vec::new();
                 let mut start = 0;
@@ -223,7 +226,7 @@ fn inspect(staged: bool, mode: Mode) -> Result<u8, ()> {
                     exposure: false,
                     fields: &fields,
                 };
-                if !capture.record(&text, &hits, false) {
+                if !inspection.record(|text, hits, all| capture.record(text, hits, all, false)) {
                     eprintln!("Privacy Guard vault recording failed.")
                 }
             }
@@ -231,7 +234,7 @@ fn inspect(staged: bool, mode: Mode) -> Result<u8, ()> {
                 warnings += hits.len();
                 continue;
             }
-            let decision = decide(&hits);
+            let decision = inspection.decision();
             for h in hits.iter().filter(|h| h.decision == decision).take(5) {
                 let (_, line) = offsets.range(..=h.start).next_back().ok_or(())?;
                 let severity = match h.decision {

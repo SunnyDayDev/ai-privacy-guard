@@ -1,16 +1,21 @@
 mod bb;
+mod composition;
 mod daemon;
 mod domain;
 mod git;
 mod gitleaks;
 mod hooks;
+mod output;
+mod process;
 mod scanner;
 mod setup;
+mod strategy_cli;
 mod tuning;
 mod vault;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use domain::{Decision, decide};
+use domain::Decision;
+use privacy_guard::Inspection;
 use scanner::Scanner;
 use serde_json::{Value, json};
 use setup::Mode;
@@ -25,16 +30,21 @@ enum Host {
 #[derive(Parser)]
 #[command(version, about = "Local credential checks for Git and AI tools")]
 struct Cli {
+    /// Select a personal profile for this invocation only.
+    #[arg(long, global = true)]
+    profile: Option<String>,
     #[command(subcommand)]
     command: Action,
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Manage local encrypted Findings and reader keys.
+    /// Manage the selected Finding store and reader keys.
     Vault {
         #[command(subcommand)]
         command: vault::Command,
     },
+    /// Inspect a versioned strategy request on stdin. Exit 2 if incomplete.
+    Strategy,
     /// Check a synthetic BB exception example from JSON on stdin without inference.
     BbPreview,
     /// Check UTF-8 text from stdin. Exit codes 0 clear, 1 findings, 2 incomplete.
@@ -133,14 +143,6 @@ enum Detector {
     Model,
 }
 
-#[derive(serde::Serialize)]
-struct ScanFinding<'a> {
-    #[serde(flatten)]
-    finding: &'a domain::Finding,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    presets: Vec<tuning::Preset>,
-}
-
 fn input() -> Result<String, ()> {
     let mut s = String::new();
     std::io::stdin()
@@ -155,14 +157,43 @@ fn input() -> Result<String, ()> {
 fn run() -> Result<u8, ()> {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
-        Err(e) if e.use_stderr() && std::env::args_os().nth(1).is_some_and(|x| x == "vault") => {
+        Err(e) if e.use_stderr() && std::env::args_os().skip(1).any(|x| x == "vault") => {
             eprintln!("Invalid vault arguments. See privacy-guard vault --help.");
             return Ok(2);
         }
         Err(e) => e.exit(),
     };
+    if let Some(name) = &cli.profile {
+        // Clap propagates global arguments across subcommands. A second
+        // occurrence on a different level would silently override the first.
+        if std::env::args_os()
+            .skip(1)
+            .take_while(|arg| arg != "--")
+            .filter(|arg| arg == "--profile" || arg.as_encoded_bytes().starts_with(b"--profile="))
+            .count()
+            != 1
+        {
+            return Err(());
+        }
+        composition::select(name)?;
+        // Inspection gates translate an unavailable selection through their
+        // own mode-aware error path. Other commands fail before side effects.
+        if !matches!(
+            cli.command,
+            Action::Hook { .. }
+                | Action::Git {
+                    command: None | Some(GitCommand::Staged | GitCommand::Push)
+                }
+        ) {
+            composition::profile()?;
+        }
+    }
     match cli.command {
         Action::Vault { command } => Ok(vault::run(command)),
+        Action::Strategy => {
+            println!("{}", strategy_cli::request(&input()?)?);
+            Ok(0)
+        }
         Action::BbPreview => {
             println!(
                 "{}",
@@ -182,40 +213,38 @@ fn run() -> Result<u8, ()> {
         Action::Scan { detector, record } => {
             let text = input()?;
             let scanner = Scanner::context()?;
-            let hits = match detector {
-                None => scanner.scan(&text, false)?,
-                Some(Detector::Rules) => scanner.rules(&text)?,
-                Some(Detector::Model) => scanner.model(&text)?,
+            let context = std::env::var("APG_BB_CONTEXT").ok();
+            let (inspection, eligibility) = match detector {
+                None => strategy_cli::scan(&scanner, &text, context.as_deref())?,
+                Some(detector) => {
+                    let inspection = Inspection::run(&text, |input| match detector {
+                        Detector::Rules => scanner.rules(input),
+                        Detector::Model => scanner.model(input),
+                    })
+                    .map_err(|_| ())?;
+                    let eligibility = context
+                        .map(|scope| bb::check(&scope, &scanner, &text, inspection.findings()))
+                        .transpose()?;
+                    (inspection, eligibility)
+                }
             };
-            // Opt in so older consumers with a strict JSON schema can still scan.
-            let labels = std::env::var("APG_SHOW_PRESETS").as_deref() == Ok("1");
-            let findings: Vec<_> = hits
-                .iter()
-                .map(|finding| {
-                    let presets = if labels {
-                        let range = finding.value_range(&text);
-                        tuning::matching_presets(&text, range.start, range.end)
-                    } else {
-                        vec![]
-                    };
-                    ScanFinding { finding, presets }
-                })
-                .collect();
-            let mut response =
-                json!({"status":"complete","decision":decide(&hits),"findings":findings});
-            if let Ok(context) = std::env::var("APG_BB_CONTEXT") {
-                response["bb"] = json!(bb::check(&context, &scanner, &text, &hits)?);
+            let hits = inspection.findings();
+            let mut response = output::scan_response(&text, hits);
+            if let Some(info) = eligibility {
+                response["bb"] = json!(info);
             }
             if record
-                && !(vault::Capture {
-                    origin: "scan",
-                    session: None,
-                    event: None,
-                    kind: "stdin",
-                    exposure: false,
-                    fields: std::slice::from_ref(&(0..text.len())),
+                && !inspection.record(|text, hits, all| {
+                    vault::Capture {
+                        origin: "scan",
+                        session: None,
+                        event: None,
+                        kind: "stdin",
+                        exposure: false,
+                        fields: std::slice::from_ref(&(0..text.len())),
+                    }
+                    .record(text, hits, all, true)
                 })
-                .record(&text, &hits, true)
             {
                 eprintln!("Privacy Guard vault recording failed.");
             }
@@ -265,6 +294,8 @@ fn run() -> Result<u8, ()> {
                 DaemonCommand::Start => {
                     let scanner = Scanner::load()?;
                     daemon::start(&scanner.daemon_path()?, scanner.daemon_container())?;
+                    println!("{}", setup::daemon_status_with(Some(scanner.autostart())));
+                    return Ok(0);
                 }
                 DaemonCommand::Status => (),
                 DaemonCommand::Stop => daemon::stop()?,

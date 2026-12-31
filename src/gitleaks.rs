@@ -151,7 +151,7 @@ impl Rules {
                 args.extend(["--enable-rule", id.as_str()]);
             }
         }
-        match crate::scanner::invoke(path, &args, text.as_bytes().to_vec(), 15)?.0 {
+        match crate::process::invoke(path, &args, text.as_bytes().to_vec(), 15)?.0 {
             0 => Ok(false),
             42 => Ok(true),
             _ => Err(()),
@@ -161,7 +161,7 @@ impl Rules {
 
 // Check once per Git operation before relying on native targetRules support.
 pub fn check_allowlist_version(path: &Path) -> Result<(), ()> {
-    let (code, raw) = crate::scanner::invoke(path, &["version"], vec![], 5)?;
+    let (code, raw) = crate::process::invoke(path, &["version"], vec![], 5)?;
     let v = std::str::from_utf8(&raw).map_err(|_| ())?.trim();
     let mut parts = v.strip_prefix('v').unwrap_or(v).split('.');
     if code != 0

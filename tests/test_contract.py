@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from client import safe_request
 from detect import process
-from protocol import MAX_BYTES, verify, render
+from protocol import MAX_BYTES, render, verify, verify_batch
 
 
 class EmptyModel:
@@ -23,6 +23,16 @@ def request(*texts, mode="redact", profile="mail"):
 
 
 class Contract(unittest.TestCase):
+    def test_program_can_have_its_own_policy_but_docker_still_pins_the_revision(self):
+        req = request("hello")
+        revision = "1234567890ABCDEF"
+        result = dict(process(req, EmptyModel()), policy_version=revision)
+        verify_batch(req, result, revision)
+        with self.assertRaises(ValueError):
+            verify(req, result)
+        with self.assertRaises(ValueError):
+            verify_batch(req, dict(result, policy_version="invalid"), "invalid")
+
     def test_mask_profile_preserves_categories_from_one_context_adapter(self):
         calls = []
 
@@ -184,7 +194,7 @@ class Contract(unittest.TestCase):
                 yield 0, len(text), "PERSON"
         req = request("Иван")
         self.assertEqual(process(req, Person())["items"][0]["redacted_text"], "Иван")
-        with patch("detect.policy", return_value=({"mail":{"PERSON":True}}, "v")):
+        with patch("worker.policy", return_value=({"mail":{"PERSON":True}}, "v")):
             self.assertEqual(process(req, Person())["items"][0]["redacted_text"], "[PERSON]")
 
 

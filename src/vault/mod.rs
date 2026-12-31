@@ -2,8 +2,13 @@ mod access;
 mod bb;
 mod capture;
 mod crypto;
+mod database;
+mod files;
 mod maintenance;
+mod program;
+mod protection;
 mod protocol;
+mod selection;
 mod transport;
 pub use capture::Capture;
 mod evidence;
@@ -35,7 +40,10 @@ mod records;
 mod store;
 use Error::*;
 use crypto::*;
+use files::{public, reader, write_new};
+use protection::*;
 use records::*;
+use selection::Target;
 use serde_json::{Value, json};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -92,10 +100,13 @@ pub enum Command {
         #[arg(long)]
         public_key: PathBuf,
     },
-    /// Configure capture for the first recipient.
+    /// Enable encrypted capture or deliberately initialize a named plaintext store.
     Init {
-        #[arg(long)]
-        public_key: PathBuf,
+        #[arg(long, required_unless_present = "plaintext")]
+        public_key: Option<PathBuf>,
+        /// Anyone with file access can read retained evidence. Confirm the store name.
+        #[arg(long, conflicts_with = "public_key")]
+        plaintext: bool,
         #[arg(long)]
         confirm: String,
     },
@@ -118,8 +129,11 @@ pub enum Command {
         connection: access::Connection,
         /// Finding UUID or match:UUID for a value without context.
         id: String,
-        #[arg(long)]
-        private_key: PathBuf,
+        #[arg(long, required_unless_present = "plaintext")]
+        private_key: Option<PathBuf>,
+        /// Display one local plaintext record on the controlling terminal.
+        #[arg(long, conflicts_with_all = ["private_key", "host", "vault"])]
+        plaintext: bool,
     },
 }
 fn status(s: &Store) -> Result<Value> {
@@ -128,10 +142,12 @@ fn status(s: &Store) -> Result<Value> {
         recipients
             .push(json!({"fingerprint":fingerprint(&decode(&r.public)?),"verified":r.verified}));
     }
-    Ok(
-        json!({"version":1,"id":s.header.id,"revision":s.header.revision+u64::from(s.dirty),"generation":s.header.generation,
-    "status":if s.header.enabled{"enabled"}else{"paused"},"recipients":recipients}),
-    )
+    let mut result = json!({"version":1,"id":s.header.id,"revision":s.header.revision+u64::from(s.dirty),"generation":s.header.generation,
+    "status":if s.header.enabled{"enabled"}else{"paused"},"recipients":recipients});
+    if s.protection == Protection::Plaintext {
+        result["protection"] = json!(s.protection);
+    }
+    Ok(result)
 }
 fn terminal(mut e: evidence::Evidence, match_only: bool) -> Result<()> {
     if match_only {
@@ -165,6 +181,23 @@ fn terminal(mut e: evidence::Evidence, match_only: bool) -> Result<()> {
 }
 fn execute(cmd: Command) -> Result<Value> {
     use Command::*;
+    // Do not open a reader key, connect, ingest a frame or run an unsupported
+    // mutation for an account-only store.
+    if matches!(
+        &cmd,
+        Request
+            | Reader
+            | Rotate(_)
+            | Revoke { .. }
+            | Enroll { .. }
+            | Approve { .. }
+            | Reveal {
+                plaintext: false,
+                ..
+            }
+    ) {
+        Target::resolve()?.protection().require_encrypted()?;
+    }
     match cmd {
         Clear(c) => transaction(|s| c.execute(s)),
         Rotate(r) => transaction(|s| r.execute(s, None)),
@@ -203,14 +236,20 @@ fn execute(cmd: Command) -> Result<Value> {
         Fingerprint { public_key } => Ok(json!({"fingerprint":fingerprint(&public(&public_key)?)})),
         Init {
             public_key,
+            plaintext,
             confirm,
         } => {
-            let pk = public(&public_key)?;
+            let target = Target::resolve()?;
+            if plaintext {
+                target.confirm_plaintext(&confirm)?;
+                return init(target, None);
+            }
+            target.protection().require_encrypted()?;
+            let pk = public(&public_key.ok_or(Invalid)?)?;
             if fingerprint(&pk) != confirm {
                 return Err(Denied);
             }
-            init(&pk)?;
-            transaction(|s| status(s))
+            init(target, Some(&pk))
         }
         Status => match transaction(|s| status(s)) {
             Err(Unconfigured) => Ok(json!({"status":"unconfigured","version":1})),
@@ -229,6 +268,7 @@ fn execute(cmd: Command) -> Result<Value> {
         } => transaction(|s| list(s, session, limit, cursor.as_deref())),
         Reveal {
             id,
+            plaintext,
             private_key,
             connection,
         } => {
@@ -241,12 +281,17 @@ fn execute(cmd: Command) -> Result<Value> {
                 .unwrap_or(&id)
                 .parse()
                 .map_err(|_| Invalid)?;
-            let k = reader(&private_key)?;
+            if plaintext {
+                let evidence = transaction(|s| find(s, id)?.reveal(s, protection::Reader::Local))?;
+                terminal(evidence, match_only)?;
+                return Ok(Value::Null);
+            }
+            let k = reader(&private_key.ok_or(Invalid)?)?;
             if connection.host.is_some() || connection.vault.is_some() {
                 return connection.authorize_scoped(&k, access::Intent::Reveal { id }, match_only);
             }
             let e = transaction(|s| {
-                let e = find(s, id)?.reveal(s, &k)?;
+                let e = find(s, id)?.reveal(s, protection::Reader::Registered(&k))?;
                 for r in &mut s.header.recipients {
                     if r.public == encode(&k.public()) && !r.verified {
                         r.verified = true;

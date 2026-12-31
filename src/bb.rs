@@ -1,7 +1,8 @@
 //! Optional BB adapter. A match annotates a scan and never changes its Decision.
 use crate::{
+    composition::account_dir,
     domain::{self, Decision, Finding},
-    scanner::{Scanner, config_dir},
+    scanner::Scanner,
     tuning::{Ignore, Matchers, Preset, anchored},
 };
 use regex::{Regex, RegexBuilder};
@@ -158,7 +159,7 @@ impl Pattern {
 }
 
 fn load() -> Result<Vec<Pattern>, ()> {
-    let path = config_dir()?.join("bb.toml");
+    let path = account_dir()?.join("bb.toml");
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
@@ -187,7 +188,7 @@ fn load() -> Result<Vec<Pattern>, ()> {
 pub struct ResultInfo {
     version: u8,
     invalid: bool,
-    matched: Vec<usize>,
+    pub(crate) matched: Vec<usize>,
 }
 
 fn evaluate(
@@ -266,9 +267,7 @@ pub fn preview(raw: &str) -> Result<ResultInfo, ()> {
         model_prediction: true,
     };
     let text = prefix + &value + &suffix;
-    if text.len() > 524288 || text.contains('\0') {
-        return Err(());
-    }
+    privacy_guard::validate_input(&text).map_err(|_| ())?;
     evaluate(
         &context,
         &Scanner::context()?,

@@ -1,0 +1,11 @@
+version = "0.1.0"
+provides = { worker = 1 }
+requires = { model = 1 }
+optional = {}
+sources = [
+  "bin/privacy-filter", "engine/.dockerignore", "engine/Dockerfile",
+  "engine/adapters.py", "engine/bridge.py", "engine/categories.json",
+  "engine/client.py", "engine/detect.py", "engine/model_api.py",
+  "engine/persistent.py", "engine/policy.json", "engine/program.py",
+  "engine/protocol.py", "engine/server.py", "engine/service.py", "engine/worker.py",
+]

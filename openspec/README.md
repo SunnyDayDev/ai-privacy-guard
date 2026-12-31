@@ -6,6 +6,19 @@ exposure can require review even when a later send was blocked.
 
 ## Coverage by artifact
 
+The module-composition capability and related [changes](changes/) add
+the following checks to the shipped baseline. See the [provider
+contracts](../contracts/README.md) for conformance commands.
+
+| Boundary | Evidence |
+| --- | --- |
+| Application and composition | [Rust callers](../tests/application.rs), [profile isolation](../tests/composition.rs), [combined replacements](../tests/test_assembly.py) |
+| Personal settings and detector validation | [Sources and Git binding](../tests/test_configuration.py), [injected detectors](../src/scanner/tests.rs) |
+| Strategy, selection and BB coverage | [CLI modes](../tests/test_strategy.py), [wire validation](../integrations/bb/tests/strategy.test.mjs), [BB dispatch](../integrations/bb/tests/dispatch.test.mjs), [adoption](../integrations/bb/tests/vault.test.mjs) |
+| Storage, protection and reader | [Lifecycle](../tests/test_storage.py), [transactions](../tests/test_storage_program.py), [reader interoperability](../tests/test_reader_contract.py) |
+| Inference placement | [Model routes](../tests/test_model_transport.py), [worker batches](../tests/test_contract.py) |
+| Independent versions and packages | [Manifest](../tests/test_distribution_contract.py), [package inventories](../tests/test_distribution.py), [installer](../tests/test_install.py) |
+
 | Capability | User or caller contract | Evidence |
 | --- | --- | --- |
 | [Installation and hooks](specs/installation/spec.md) | Public installer, local and global CLI init and status, agent labels and upgrades, Git chaining, Codex and Claude lifecycle responses | [Installer](../tests/test_install.py), [hook events and registration](../tests/guards.rs) |
@@ -48,6 +61,9 @@ structure. Neither establishes that every scenario has an automated test.
   depend on the host. A missing tool response cannot be checked on rescan.
 - Worker tests use synthetic predictions and transports. They do not measure
   real model quality or exercise every container and hardware combination.
+- Conformance checks cannot establish remote retention, cancellation beyond
+  the selected process, storage durability on every filesystem or provider
+  trustworthiness. Release checks use staged artifacts and simulated downloads.
 - The [Git review backlog](../docs/backlog.md) tracks stale requests and
   limits of local account trust. Approval tests cannot prove human presence.
 
@@ -55,3 +71,6 @@ structure. Neither establishes that every scenario has an automated test.
   Touch ID and Face ID checks, signed distribution, live SSH deployment
   and focus transitions on real devices remain unverified (Beads apg-cxk).
   Synthetic interoperability uses software keys and local pipes.
+  The [Reader v1 limitations](../contracts/reader/README.md#history-and-known-gaps)
+  include noncanonical inputs accepted by the current CLI and differences
+  between client decoders.

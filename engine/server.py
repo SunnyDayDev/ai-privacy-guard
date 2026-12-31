@@ -1,10 +1,23 @@
 """One bounded JSON request per local Unix socket connection."""
-import json
 from pathlib import Path
 import socketserver
 
 from bridge import WIRE_LIMIT
-from protocol import encoded, failure
+from protocol import decoded, encoded, failure
+
+
+def reply(data, dispatch):
+    try:
+        if len(data) > WIRE_LIMIT:
+            raise OverflowError()
+        response = encoded(dispatch(decoded(data)))
+        if len(response) > 16 * WIRE_LIMIT:
+            raise OverflowError()
+        return response, 0
+    except OverflowError:
+        return encoded(failure("limit")), 1
+    except Exception:
+        return encoded(failure("processing")), 1
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -14,16 +27,7 @@ class Handler(socketserver.StreamRequestHandler):
         if data == b"ping":
             self.wfile.write(b"ready")
             return
-        try:
-            if len(data) > WIRE_LIMIT:
-                raise OverflowError()
-            response = encoded(self.server.dispatch(json.loads(data.decode())))
-            if len(response) > 16 * WIRE_LIMIT:
-                raise OverflowError()
-        except OverflowError:
-            response = encoded(failure("limit"))
-        except Exception:
-            response = encoded(failure("processing"))
+        response, _ = reply(data, self.server.dispatch)
         self.wfile.write(response)
 
 

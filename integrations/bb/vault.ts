@@ -242,14 +242,21 @@ export function bridge(kv: BbPluginApi["storage"]["kv"]) {
   ) {
     const { vault, version, report, decisions } = state;
     const issues = z.array(item).parse(report.issues);
+    const withheld = new Set(report.withheld);
     const history = version ? [] : z.array(item).parse(state.history);
     const rows = entries.parse([...decisions]);
     const batch = randomUUID();
     let index = 0;
     const target = () => ({ thread, vault, version, index });
     async function stage(offset: number, events: SubmissionEvent[]) {
+      const current = issues.slice(offset, offset + 256);
       const page = {
-        issues: issues.slice(offset, offset + 256),
+        issues: current,
+        withheld: [
+          ...new Set(
+            current.map((i) => i.seq).filter((seq) => withheld.has(seq)),
+          ),
+        ],
         history: history.slice(offset, offset + 256),
         decisions: rows.slice(offset, offset + 256),
       };

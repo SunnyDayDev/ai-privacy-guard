@@ -62,3 +62,17 @@ Record unresolved design trade-offs with `bd create` in the local Beads
 workspace. Include alternatives, selection criteria, a replacement boundary
 and acceptance checks. Keep generally useful reasoning in the architecture
 document so it remains accessible from a fresh checkout.
+
+## Changing a module
+
+Identify the [contract](../contracts/README.md) and its consumers. Exercise
+the replacement through that boundary, including an incompatible provider
+and a retry. Verify that changing one selection leaves the others usable.
+Test stateful providers with separate stores and a return to the original.
+Document any change in defaults, ordering, error handling or disclosure.
+
+For a new runtime file, update the affected [source inventories](../distribution/)
+and build the package from an extracted archive. Follow the [release
+guide](releases.md) for version authorities and compatibility checks.
+Run `python3 -m unittest discover -s tests -p 'test_distribution*.py'`
+to check the manifests and local packages without publishing them.

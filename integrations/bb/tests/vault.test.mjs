@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { home, rescanAndWait } from "./plugin-home.mjs";
@@ -51,14 +51,14 @@ test("CLI owns adopted reports, backfill, cleanup and deletion", async (t) => {
     harness.callRpc("vault", { id, action, vault, ...extra });
   const read = () => harness.callRpc("report", { id });
   const marker = crypto.randomUUID().replaceAll("-", "");
-  async function add() {
+  async function add(suffix = "") {
     const seq = events.length + 1;
     events.push({
       seq,
       threadId: id,
       type: "item/completed",
       id: "e" + seq,
-      data: { result: "token=" + marker },
+      data: { result: "token=" + marker + suffix },
     });
     const r = await harness.emitThreadEvent("experimental_thread.events", {
       thread: { id },
@@ -167,6 +167,27 @@ test("CLI owns adopted reports, backfill, cleanup and deletion", async (t) => {
       tool_response: { result: "token=" + marker },
     }),
   );
+  // A narrower strategy cannot also supply complete masking coordinates.
+  const strategy = join(home, "selection");
+  const config = join(home, ".config/ai-privacy-guard/modules.toml");
+  writeFileSync(
+    strategy,
+    `#!/bin/sh
+cat >/dev/null
+echo '{"version":1,"indexes":[0]}'
+`,
+    { mode: 0o700 },
+  );
+  writeFileSync(config, `[inspection]\nstrategy=${JSON.stringify(strategy)}\n`);
+  try {
+    await add("\npassword=" + crypto.randomUUID().replaceAll("-", ""));
+    const report = await read();
+    assert.equal(report.issues.length, 2);
+    assert.equal(report.issues.at(-1).vault, "sealed");
+    assert.ok(report.withheld?.includes(events.length));
+  } finally {
+    unlinkSync(config);
+  }
   await harness.emitThreadEvent("thread.deleted", { thread: { id } });
   const retained = cli("list").records;
   assert.equal(retained.length, 1);

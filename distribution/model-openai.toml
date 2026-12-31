@@ -1,0 +1,9 @@
+version = "0.1.0"
+provides = { model = 1 }
+requires = {}
+optional = {}
+sources = [
+  "engine/.dockerignore", "engine/Dockerfile.openai", "engine/model.py",
+  "engine/adapters.py", "engine/bridge.py", "engine/categories.json",
+  "engine/decoding.py", "engine/model_api.py", "engine/protocol.py", "engine/server.py",
+]

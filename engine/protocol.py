@@ -33,9 +33,32 @@ def encoded(value):
                       separators=(",", ":")).encode()
 
 
+def decoded(data):
+    """Reject ambiguous JSON envelopes and option objects before dispatch."""
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError()
+        return result
+
+    def invalid(_):
+        raise ValueError()
+
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=invalid)
+
+
 def check_options(options):
     if not isinstance(options, dict) or len(encoded(options)) > 16384:
         raise ValueError()
+
+
+def read_options(stream):
+    data = stream.read(16385)
+    if len(data) > 16384:
+        raise OverflowError()
+    options = decoded(data)
+    check_options(options)
+    return options
 
 
 def target(req):
@@ -80,6 +103,13 @@ def failure(reason):
                 status="error", reason=reason, items=[])
 
 
+def offsets(text):
+    starts = [0]
+    for char in text:
+        starts.append(starts[-1] + len(char.encode()))
+    return starts
+
+
 def validate_span(start, end, label, limit):
     """Use one unit throughout a span. Wire callers also check UTF-8 boundaries."""
     if (type(start) is not int or type(end) is not int or not 0 <= start < end <= limit
@@ -118,6 +148,12 @@ def render(text, findings, *, profile=None):
 
 def verify(req, answer):
     _, revision = policy()
+    verify_batch(req, answer, revision)
+
+
+def verify_batch(req, answer, revision):
+    if not re.fullmatch(r"[a-fA-F0-9]{16}", revision):
+        raise ValueError()
     expected = {"status", "version", "engine_version", "policy_version", "items"}
     if "options" in req:
         expected.add("options")

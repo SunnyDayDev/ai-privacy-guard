@@ -8,6 +8,13 @@ also points to possible exposures in recorded conversations.
 a text is safe. If a real credential appeared in a conversation, revoke or
 rotate it. Removing it from the next message cannot undo the exposure.
 
+**Working from source?** [Switch modules](docs/modules.md) to try a
+different model, settings source, strategy or store with the same CLI.
+See the [public contracts](contracts/README.md) for replacement providers
+and [independent component versions](docs/releases.md) for packaging.
+These changes are in development. The published v0.5.0 examples below
+use the previous CLI and plugin.
+
 ## Install
 
 macOS or Linux, ARM64 or x86-64. Review [the installer](install.sh) before
@@ -910,7 +917,9 @@ on the BB server. Keep **CLI defaults** or **Rules only** for a binary-only setu
 
 Both confirmation modes keep strong rules by default. Turn off **Keep strong
 rule matches** to require agreement even for those patterns. A classifier
-miss can let real credentials pass. Use the same CLI build as the plugin.
+miss can let real credentials pass. The development plugin requires a
+CLI with [strategy v1](docs/strategies.md). Install that CLI before the
+plugin. Incompatible inspection replies yield incomplete coverage.
 `scan --detector rules` isolates the built-in rules. `scan --detector model`
 uses the configured `worker` or `~/.local/bin/privacy-filter` with the context
 profile. Only model predictions count. Repeated worker rules do not serve
@@ -1037,10 +1046,9 @@ and the [independent evaluation kit](tests/evaluation/README.md).
 
 ## Optional persistent model connection
 
-Use the CLI and [local client](docs/worker.md) from the same checkout.
-If you use BB, update the plugin with the CLI so the Projects view accepts
-the new status field. Start the Docker worker and adapter first. By default, each model
-check opens its own connection.
+Use a [local client](docs/worker.md) compatible with Worker API v1 and
+the daemon controls. Start the Docker worker and adapter first. By default,
+each model check opens its own connection.
 
 ```sh
 privacy-guard daemon start
@@ -1076,8 +1084,11 @@ See [connection limits and recovery](docs/worker.md#persistent-connection).
 
 ## Encrypted Finding history
 
-The optional [local vault](docs/vault.md) records bounded encrypted
-evidence for the CLI and hooks. Capture starts only after explicit setup.
+The optional [local vault](docs/vault.md) records bounded evidence for
+the CLI and hooks. Capture starts only after explicit setup. Encryption
+is the default. An explicitly initialized [plaintext store](docs/vault.md#selecting-history)
+exposes retained evidence to anyone who can read the store. Switching
+stores leaves previous history in place.
 Use `privacy-guard vault status` to check availability without creating a
 vault. The CLI manages all keys independently of BB.
 

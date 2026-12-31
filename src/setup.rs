@@ -270,8 +270,7 @@ unset apg_refs apg_remote apg_target
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), ()> {
-    let path = crate::scanner::config_dir()?.join("config.toml");
-    let old = read(&path)?;
+    let (path, old) = crate::scanner::writable_toml()?;
     let new = crate::scanner::Scanner::with_autostart(&old, enabled)?;
     if old != new {
         replace(&path, &old, &new, false)?;
@@ -281,6 +280,10 @@ pub fn set_autostart(enabled: bool) -> Result<(), ()> {
 
 pub fn daemon_status() -> Value {
     let autostart = crate::scanner::Scanner::load().ok().map(|s| s.autostart());
+    daemon_status_with(autostart)
+}
+
+pub fn daemon_status_with(autostart: Option<bool>) -> Value {
     json!({"daemon": crate::daemon::state(), "autostart": autostart})
 }
 

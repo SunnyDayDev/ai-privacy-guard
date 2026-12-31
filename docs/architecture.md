@@ -1,31 +1,74 @@
 # Architecture and decisions
 
+Follow the [architecture requirements](architecture-requirements.md) for
+module ownership, substitution, compatibility and independent releases.
+
 The domain has two different questions. Is an operation safe to proceed?
 Was sensitive content already visible? A Finding is an observation with a
 category and a half-open UTF-8 byte range. Policy turns findings into a
 Decision. An Exposure links an observation to a BB event sequence. Preventing
 one send cannot retroactively clean an exposure.
 
-We use these domain boundaries directly in Rust modules. Introduce a port
-when there is a second implementation or an external trust boundary. Keep
-domain code independent of CLI argument parsing, JSON framing and BB.
-Prefer small functions, explicit error paths, immutable data and composition.
-
-| Boundary | Responsibility |
-| --- | --- |
-| Rust CLI | Built-in rules, decisions, process limits and host-specific adapters |
-| Local worker | Optional CPU inference, v1 batches and masking for consumers such as mail |
-| BB | Dispatch checks, local project setup, review and navigation |
-| User | Decide whether to proceed with a specific ambiguous staged change |
-
 ## Contract boundaries
 
-UI and integration adapters own lifecycle events, transport and presentation.
-The CLI owns inspection policy and Git review decisions. The worker and
-model adapters provide bounded predictions and redaction for the CLI and
-other applications. A mail client can call Worker API v1 directly. Keeping
-that contract separate from Model API v1 lets applications share validation
-and masking while individual model services change independently.
+[Profiles](modules.md) show how to change the reference assembly. The
+[contract index](../contracts/README.md) links each interface to checks.
+
+| Boundary | Ownership | How to substitute |
+| --- | --- | --- |
+| [Application library](../src/lib.rs) | Validated inspection, Decision, separate recording outcome and [strategy policy](../src/strategy.rs) | Link a different host and inject detectors or recording functions |
+| [CLI](../src/main.rs) | Command and process lifetime, input, output and exit status | Use the library or call an individual contract directly |
+| [Composition](../src/composition.rs) | Account and profile resolution, immutable selection per invocation | Select a profile and supply its own settings provider |
+| [Detector adapters](../src/scanner.rs) | Bind rules, validated worker batches, Gitleaks and host policy | Supply a worker program or container, or inject test detectors |
+| [Inspection adapter](../src/strategy_cli/mod.rs) | Translate a request, run required passes, validate selection and map exception indexes | Select a combination program independently of the detectors |
+| [Worker](../engine/worker.py) | Model routing for the reference service | Change model or location with a route, or replace the worker |
+| [Vault](../src/vault/mod.rs) | Capture, reader authorization, maintenance and history | Bind a backend and protection to a named store, choose a compatible reader independently |
+| [BB](../integrations/bb/guard.ts) | Host events, scope, user settings, dispatch and presentation | Use the same CLI inspection contract from another host |
+
+The CLI resolves one immutable module selection per invocation. It keeps
+enforcement mode independent so a broken selection can still produce the
+correct hook outcome. Each adapter decodes only its section. The reference
+scanner composes detector functions. A shared [process adapter](../src/process.rs)
+bounds one-shot exchanges, including the time spent waiting for inherited
+pipes. Persistent workers and transaction protocols manage their own lifetime.
+
+BB requests an inspection with its chosen mode. The Rust policy selects
+pass order and mandatory evidence. A combination program receives only
+validated Finding descriptors and returns indexes. The original prediction
+determines eligibility for an exception even after narrowing. BB checks the
+returned coverage and displays degraded outcomes. Standalone detector
+probes, redaction, Git and agent hooks retain independent coverage rules.
+
+Worker and model contracts are separate. A mail client can call Worker
+API v1 directly. Clients can share validation and masking while individual
+model services change independently. Users trust the programs and remote
+destinations they select. Projects cannot install a route or change the
+account's executables.
+
+### Extension decisions and limits
+
+- Bounded process messages allow providers written in different languages.
+  Native plugins would couple the host to a binary interface. If measured
+  startup costs become prohibitive, replace the transport after defining
+  service cancellation, isolation and recovery (Beads apg-5qs).
+- A small personal TOML document selects modules before a settings provider
+  exists. A recursive provider registry would itself need bootstrapping.
+  A different host can supply its dependencies directly. The CLI has no
+  global provider catalogue or live code loader.
+- The [release manifests](releases.md) separate component versions from
+  wire generations. The published 0.5.0 CLI lacks the strategy command.
+  Upgrade that CLI before using the new BB plugin. A missing command
+  yields incomplete coverage. Existing clients can keep calling scan.
+- Inspection and strategy policy are reusable Rust interfaces. Git review,
+  vault management and hook lifecycles currently expose their public CLI
+  operations. The linked rule set, fixed bootstrap schema and two bundled
+  protection modes still ship with the CLI. A new on-disk protection format
+  needs a compatible implementation and a reviewed state transition
+  (Beads apg-awt). Alternative unlock methods are tracked in apg-qia.
+  A new store, external row engine, reader, model, configuration provider
+  or Finding selector requires no host rebuild.
+
+## Detector and deployment decisions
 
 Model predictions use character coordinates inside an adapter and bytes
 on the wire. One span validator checks half-open ranges and vocabulary in
@@ -58,7 +101,10 @@ Updates to a running container may go unnoticed until reconnection.
 The host passes the other settings as typed options. The reference worker
 consumes the model name and forwards remaining options to a
 [ModelAdapter](../engine/adapters.py). It can call an in-process Python
-implementation or a versioned Unix socket service. Each model service
+implementation, a versioned Unix socket service or a configured program.
+The latter can bridge to a rented server. Text then leaves the machine
+under that adapter’s retention and cancellation policy. In the reference
+Docker deployment each model service
 owns one model. Only its socket volume is shared read-only with the worker.
 The model has no access to the Docker daemon. Changing a model does not
 replace the worker stream. Each adapter owns its decoding settings.
@@ -359,7 +405,7 @@ of recorded exposure reports.
 
 ## Encrypted Finding vault decisions
 
-The CLI owns the local vault, its key lifecycle and all mutations. BB can
+The vault application owns its key lifecycle and all mutations. BB can
 present an action, supply an already inspected event or render an outcome.
 It cannot approve a reader, access key files or use SQL against the vault.
 A registered reader performs local private operations. Detection and
@@ -385,11 +431,20 @@ A separate reader key gates stored evidence. An attacker controlling
 inspection can still observe new inputs. Current BB events and Git objects
 have their own lifetime and access controls.
 
-The store adapter uses redb transactions with application-encrypted rows.
+A [transaction interface](../src/vault/database.rs) isolates persistence
+from [row and evidence protection](../src/vault/protection.rs). The default
+adapter uses redb with application-encrypted rows. The executable adapter
+exchanges opaque rows with a separate program, such as the SQLite example.
+Named stores bind the backend, program path and protection on initialization.
+Selecting another name never reads or rewrites the previous store.
+Plaintext is an explicit choice on a separate store. It authenticates
+rows without confidentiality and has no encrypted reader or BB operations.
+The encrypted vault decisions above apply to the default protection mode.
+
 The initial alternative, bundled SQLite, would add a C cross toolchain for
 both Linux musl builds. Redb keeps those builds on Rust targets and rust-lld.
-Changing engines requires a versioned copy with counts, authentication and
-crash-recovery checks before cutover. The CLI wire protocol is independent
+Carrying history to another engine would require a separate versioned
+copy with counts, authentication and crash-recovery checks before cutover. The CLI wire protocol is independent
 of redb. The choice and replacement criteria are tracked in apg-azw.
 
 | Boundary | Decision and reason | Alternative and replacement conditions |

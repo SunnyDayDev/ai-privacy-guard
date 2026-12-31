@@ -526,6 +526,7 @@ export default function plugin(bb: BbPluginApi) {
               if (decision.fallback)
                 report.fallbacks = (report.fallbacks ?? 0) + 1;
               const hits: SubmissionEvent["hits"] = [];
+              const start = report.issues.length;
               const approved = receipts.match(id, row.seq, row.type, view);
               for (const { hit, tag } of groupMatches(
                 id,
@@ -566,6 +567,15 @@ export default function plugin(bb: BbPluginApi) {
                   hit.end <= approved.end
                 )
                   muted.add(issueKey(issue));
+              }
+              // Omitted neighbors cannot be masked by a later reader. Keep
+              // the selection available without sharing surrounding text.
+              if (decision.withholdContext && report.issues.length > start) {
+                (report.withheld ??= []).push(row.seq);
+                for (const hit of hits) {
+                  const { start, end } = hit.issue.location!;
+                  hit.field = [start, end];
+                }
               }
               if (hits.length)
                 captures.push({

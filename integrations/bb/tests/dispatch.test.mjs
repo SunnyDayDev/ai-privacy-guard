@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { realpathSync, writeFileSync, mkdtempSync } from "node:fs";
+import {
+  realpathSync,
+  writeFileSync,
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   createFakePluginHost,
@@ -130,6 +136,16 @@ test("plugin rejects a synthetic key, preserves metadata and links the event", a
   });
 });
 
+test("strategy inspection keeps BB's UTF-8 replacement offsets", async () => {
+  const { inspectText } = await import("../guard.ts");
+  const prefix = String.fromCharCode(0xd800) + " token=";
+  const text = prefix + "demo";
+  const { hits } = await inspectText(text, "rules", "stop", true);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].start, Buffer.byteLength(prefix));
+  assert.equal(hits[0].end, Buffer.byteLength(text));
+});
+
 test("preset labels accept only distinct built-in names", async () => {
   const { presetLabels } = await import("../exposure.ts");
   assert.ok(presetLabels.safeParse(["git_hash", "checksum"]).success);
@@ -254,55 +270,60 @@ test("Git inbox selects the current environment and rejects stale actions", asyn
   assert.equal(harness.experimental_hostRpcCalls.length, 2);
 });
 
-test("ordered confirmation uses real overlap and explicit fallback", async () => {
-  const { evaluate } = await import("../policy.ts");
-  const rule = { category: "credential", start: 2, end: 6, decision: "review" };
-  const model = {
-    category: "model_secret",
-    start: 1,
-    end: 3,
-    decision: "review",
+function predict(t) {
+  const path = join(home, ".local/bin/privacy-filter");
+  t.after(() => rmSync(path, { force: true }));
+  return (...ranges) => {
+    const findings = ranges.map(([start, end]) => ({
+      category: "SECRET",
+      start,
+      end,
+      source: "model",
+      rule_id: "example",
+    }));
+    const response = {
+      version: 1,
+      status: "complete",
+      engine_version: "1.0.0",
+      policy_version: "0".repeat(16),
+      items: [{ id: "1", status: "complete", findings }],
+    };
+    writeFileSync(
+      path,
+      "#!/bin/sh\ncat >/dev/null\nprintf '%s' '" +
+        JSON.stringify(response) +
+        "'\n",
+      { mode: 0o700 },
+    );
   };
-  const calls = [];
-  let neural = [];
-  const check = async (detector) => {
-    calls.push(detector);
-    if (detector === "rules") return [rule];
-    if (!neural) throw Error();
-    return neural;
-  };
+}
+
+test("ordered confirmation uses real overlap and explicit fallback", async (t) => {
+  const { inspectText } = await import("../guard.ts");
+  const model = predict(t);
+  const text = "token=" + "demo";
   const confirm = (mode = "confirm", fallback = "stop", keepStrong = true) =>
-    evaluate(mode, fallback, keepStrong, check);
-  assert.deepEqual((await confirm()).hits, []);
-  assert.deepEqual(calls.splice(0), ["rules", "model"]);
-  assert.deepEqual((await confirm("reverse", "stop", false)).hits, []);
-  assert.deepEqual(calls.splice(0), ["model"]);
-  neural = [model];
-  assert.equal((await confirm()).hits.length, 1);
-  neural = [{ ...model, start: 7, end: 10 }];
-  assert.equal((await confirm()).hits.length, 0);
-  assert.equal((await confirm("both")).hits.length, 2);
-  neural = null;
+    inspectText(text, mode, fallback, keepStrong);
   await assert.rejects(confirm());
   const degraded = await confirm("confirm", "rules");
   assert.equal(degraded.fallback, true);
   assert.equal(degraded.hits.length, 1);
-  rule.decision = "block";
-  neural = [];
-  assert.equal((await confirm()).hits.length, 1);
-  assert.equal((await confirm("confirm", "stop", false)).hits.length, 0);
-  assert.equal((await confirm("screen")).hits.length, 1);
-  rule.decision = "review";
+  model();
+  assert.deepEqual((await confirm()).hits, []);
+  assert.deepEqual((await confirm("reverse", "stop", false)).hits, []);
+  model([5, 7]);
+  assert.equal((await confirm()).hits[0].category, "credential");
+  model([1, 6]);
+  assert.equal((await confirm()).hits.length, 0);
+  assert.equal((await confirm("both")).hits.length, 2);
+  assert.equal((await confirm("screen")).hits[0].category, "model_secret");
+  model();
+  const strong = (mode, keep) =>
+    inspectText("Bearer " + "ExampleOnly", mode, "stop", keep);
+  assert.equal((await strong("confirm", true)).hits.length, 1);
+  assert.equal((await strong("confirm", false)).hits.length, 0);
+  assert.equal((await strong("screen", false)).hits.length, 1);
   assert.equal((await confirm("screen")).hits.length, 0);
-  neural = [model];
-  assert.deepEqual(
-    (
-      await evaluate("screen", "stop", true, async (d) =>
-        d === "rules" ? [] : neural,
-      )
-    ).hits,
-    [model],
-  );
 });
 
 test("one-shot user submission, event scope, dismissal and restore", async (t) => {
@@ -418,6 +439,79 @@ test("strict failure cannot be forced and rules fallback is visible", async (t) 
       dispatchFallback === "rules",
     );
   }
+});
+
+test("strategy failure stops a rules fallback and audit recovers independently", async (t) => {
+  const { default: plugin } = await import("../server.ts");
+  const config = join(home, ".config/ai-privacy-guard");
+  mkdirSync(config, { recursive: true });
+  const modules = join(config, "modules.toml");
+  const program = join(home, "choose");
+  writeFileSync(modules, "[inspection]\nstrategy=" + JSON.stringify(program));
+  t.after(() => rmSync(modules, { force: true }));
+  const thread = { id: "strategy", environmentId: null };
+  const rows = [];
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "ai-privacy-guard",
+    settings: {
+      enabled: true,
+      dispatchMode: "both",
+      dispatchFallback: "rules",
+      auditMode: "screen",
+      auditFallback: "rules",
+    },
+    sdk: {
+      threads: {
+        get: async () => thread,
+        events: {
+          list: async ({ afterSeq = 0 }) =>
+            rows.filter((row) => row.seq > afterSeq),
+        },
+      },
+    },
+  });
+  t.after(() => harness.lifecycle.dispose());
+  plugin(bb);
+  const text = "ordinary";
+  async function check(seq, action) {
+    const result = await harness.registrations.hooks["message.dispatch"](
+      makeMessageDispatchHookContext({
+        thread,
+        input: { text, blocks: [{ type: "text", text }] },
+      }),
+    );
+    assert.equal(result.action, action);
+    rows.push({
+      id: "e" + seq,
+      seq,
+      type: "item/completed",
+      data: { item: { result: text } },
+    });
+    const audit = await harness.emitThreadEvent("experimental_thread.events", {
+      thread,
+      sequence: seq,
+    });
+    assert.deepEqual(audit.errors, []);
+    return harness.callRpc("report", { id: thread.id });
+  }
+  const failed = await check(1, "reject");
+  assert.deepEqual(failed.issues, [
+    { seq: 1, kind: "incomplete", suppressed: false },
+  ]);
+  writeFileSync(
+    program,
+    `#!/usr/bin/env python3
+import json, sys
+q = json.load(sys.stdin)
+assert q["coverage"] == "rules_fallback" and q["findings"] == []
+print(json.dumps(dict(version=1, indexes=[])))
+`,
+    { mode: 0o700 },
+  );
+  const recovered = await check(2, "proceed");
+  assert.equal(recovered.dispatchFallback, true);
+  assert.equal(recovered.fallbacks, 1);
+  assert.deepEqual(recovered.issues, failed.issues);
 });
 
 test("project hook status accepts a CLI with or without a daemon", async () => {
@@ -536,8 +630,8 @@ test("audit groups UTF-8 values across events and keeps failures separate", asyn
   const masked = inspectionView(discussion);
   assert.ok(!masked.text.includes(id) && !masked.text.includes(mention.label));
   assert.equal(masked.text.trim(), "Explain [SECRET]");
-  assert.equal(masked.keep({ start: 8, end: 16 }), false);
-  assert.equal(masked.keep({ start: 0, end: 16 }), true);
+  assert.ok(masked.excluded.some(([start, end]) => start === 8 && end >= 16));
+  assert.ok(masked.excluded.every(([start]) => start > 0));
   assert.equal(inspectionView(discussion, []).text, discussion);
   const legacy = discussion.replace(
     context,
@@ -1090,15 +1184,12 @@ test("notify limits concurrent work and drops deleted or disposed replies", asyn
   assert.equal(notices.get("first"), undefined);
 });
 
-test("combining detector passes leaves standalone history off", async () => {
+test("combining detector passes leaves standalone history off", async (t) => {
   const { existsSync } = await import("node:fs");
-  const { evaluate } = await import("../policy.ts");
-  const calls = [];
-  const result = await evaluate("both", "stop", true, async (detector) => {
-    calls.push(detector);
-    return [{ start: 0, end: 4, category: "credential", decision: "review" }];
-  });
-  assert.deepEqual(calls, ["rules", "model"]);
+  const { inspectText } = await import("../guard.ts");
+  predict(t)([6, 10]);
+  const result = await inspectText("token=" + "demo", "both", "stop", true);
   assert.equal(result.hits.length, 1);
+  assert.equal(result.hits[0].category, "credential");
   assert.equal(existsSync(join(home, ".config/ai-privacy-guard/vault")), false);
 });
